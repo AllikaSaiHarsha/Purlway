@@ -80,9 +80,6 @@ export default defineConfig(({ mode }) => {
             if (/[\\/]node_modules[\\/](react|react-dom|scheduler|loose-envify)[\\/]/.test(id)) {
               return 'react-vendor';
             }
-            if (/[\\/]node_modules[\\/](framer-motion|motion-dom|motion-utils|tslib)[\\/]/.test(id)) {
-              return 'motion-vendor';
-            }
             if (
               /[\\/]node_modules[\\/](socket\.io-client|engine\.io-client|socket\.io-parser|engine\.io-parser|debug|ms|ws|xmlhttprequest-ssl)[\\/]/.test(id) ||
               id.includes('node_modules/@socket.io/')

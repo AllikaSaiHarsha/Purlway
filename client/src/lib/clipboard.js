@@ -1,22 +1,23 @@
-// Copy text to the clipboard with a legacy fallback for non-secure contexts.
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    // Fallback for browsers without clipboard access, including open dialogs.
+    const previous = document.activeElement;
+    const field = document.createElement('textarea');
     try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-      return true;
+      field.value = text;
+      field.readOnly = true;
+      field.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+      (previous?.closest('dialog[open]') || document.body).appendChild(field);
+      field.select();
+      return document.execCommand('copy');
     } catch {
       return false;
+    } finally {
+      field.remove();
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
     }
   }
 }

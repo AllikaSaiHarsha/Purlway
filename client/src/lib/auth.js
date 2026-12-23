@@ -1,135 +1,90 @@
-const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:5000';
-const KEY = 'chat_token';
+export const SERVER_URL = (import.meta.env.VITE_SERVER_URL || 'http://localhost:5000').replace(/\/+$/, '');
+export const TOKEN_KEY = 'chat_token';
+export const SESSION_EXPIRED = 'purlway:session-expired';
 
-export const getToken = () => localStorage.getItem(KEY) || '';
-export const setToken = (t) => localStorage.setItem(KEY, t);
-export const clearToken = () => localStorage.removeItem(KEY);
-
-async function post(path, body) {
-  const res = await fetch(`${SERVER_URL}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'request failed');
-  return data;
-}
-
-export async function register(username, password) {
-  const data = await post('/api/auth/register', { username, password });
-  setToken(data.token);
-  return data;
-}
-
-export async function login(username, password) {
-  const data = await post('/api/auth/login', { username, password });
-  setToken(data.token);
-  return data;
-}
-
-export async function fetchMe(token) {
-  const res = await fetch(`${SERVER_URL}/api/me`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (!res.ok) {
-    // 401 means the token really is invalid; anything else (5xx, proxy errors)
-    // is transient and shouldn't sign the user out.
-    const err = new Error(res.status === 401 ? 'invalid session' : `session check failed (${res.status})`);
-    err.status = res.status;
-    throw err;
+// Keep the current tab usable when a browser blocks persistent storage.
+let volatileToken;
+export function getToken() {
+  if (volatileToken !== undefined) return volatileToken;
+  try {
+    return localStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
   }
-  return res.json();
 }
 
-export async function fetchHistory(room, token) {
-  const res = await fetch(`${SERVER_URL}/api/messages/${encodeURIComponent(room)}`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (res.status === 401) throw new Error('unauthorized');
-  if (!res.ok) throw new Error('history failed');
-  return res.json();
+function saveToken(value) {
+  try {
+    if (value) localStorage.setItem(TOKEN_KEY, value);
+    else localStorage.removeItem(TOKEN_KEY);
+    volatileToken = undefined;
+  } catch {
+    volatileToken = value;
+  }
 }
 
-// Catch-up history is paged separately from the chat's 100-message viewport so
-// the recap can report the full count even after a long absence.
-export async function fetchCatchUp(room, token, since) {
-  const query = since ? `?since=${encodeURIComponent(since)}` : '';
-  const res = await fetch(`${SERVER_URL}/api/messages/${encodeURIComponent(room)}${query}`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (res.status === 401) throw new Error('unauthorized');
-  if (!res.ok) throw new Error('catch-up failed');
-  return res.json();
+export const clearToken = () => saveToken('');
+
+async function request(path, { token = '', body = undefined, method = body ? 'POST' : 'GET' }) {
+  const headers = { Accept: 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body) headers['Content-Type'] = 'application/json';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(SERVER_URL + '/api' + path, {
+      method,
+      headers,
+      body: body && JSON.stringify(body),
+      signal: controller.signal,
+      cache: 'no-store'
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      // An incorrect room password also returns 401. Only the session
+      // middleware (or a rejected /me check) can invalidate the login.
+      if (res.status === 401 && token && token === getToken() &&
+          (data?.code === 'SESSION_EXPIRED' || path === '/me')) {
+        window.dispatchEvent(new Event(SESSION_EXPIRED));
+      }
+      const message = data?.error || 'Purlway could not complete that request. Please try again.';
+      throw Object.assign(new Error(message), { status: res.status });
+    }
+    return data;
+  } catch (error) {
+    if (error.status) throw error;
+    throw new Error(controller.signal.aborted
+      ? 'The server took too long to respond. Please try again.'
+      : 'Cannot reach Purlway. Check your connection and try again.');
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
-export async function fetchActivity(room, token) {
-  const res = await fetch(`${SERVER_URL}/api/stats/activity?room=${encodeURIComponent(room)}`, {
-    headers: { Authorization: `Bearer ${token}` }
+export async function authenticate(mode, username, password) {
+  const data = await request(mode === 'register' ? '/auth/register' : '/auth/login', {
+    body: { username, password }
   });
-  if (!res.ok) throw new Error('activity failed');
-  return res.json();
-}
-
-async function authedPost(path, body, token) {
-  const res = await fetch(`${SERVER_URL}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'request failed');
+  if (!data.token || !data.username) throw new Error('Sign-in failed. Please try again.');
+  saveToken(data.token);
   return data;
 }
 
-// Rooms the user is a member of (server truth; #general is always included).
-export async function fetchRooms(token) {
-  const res = await fetch(`${SERVER_URL}/api/rooms`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (!res.ok) throw new Error('rooms failed');
-  const data = await res.json();
-  return data.rooms || [];
-}
+const roomPath = room => '/rooms/' + encodeURIComponent(room);
+const historyPath = room => '/messages/' + encodeURIComponent(room);
 
-// Create a room with its (required) join password.
-export async function createRoom(name, password, token) {
-  return authedPost('/api/rooms/create', { name, password }, token);
-}
-
-// Join with the room password — only needed the first time.
-export async function joinRoom(name, password, token) {
-  return authedPost('/api/rooms/join', { name, password }, token);
-}
-
-// Member roster + who created the room (the creator is its admin).
-export async function fetchMembers(room, token) {
-  const res = await fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(room)}/members`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'members failed');
-  return data;
-}
-
-// Admin only: add a member by username.
-export async function addMember(room, username, token) {
-  return authedPost(`/api/rooms/${encodeURIComponent(room)}/members`, { username }, token);
-}
-
-// Admin only: remove a member.
-export async function removeMember(room, username, token) {
-  const res = await fetch(
-    `${SERVER_URL}/api/rooms/${encodeURIComponent(room)}/members/${encodeURIComponent(username)}`,
-    { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'remove failed');
-  return data;
-}
-
-// Leave a room on your own — membership is dropped, so the room's password
-// is needed again to rejoin.
-export async function leaveRoom(room, token) {
-  return authedPost(`/api/rooms/${encodeURIComponent(room)}/leave`, {}, token);
-}
+export const fetchMe = token => request('/me', { token });
+export const fetchHistory = (room, token) => request(historyPath(room), { token });
+export const fetchCatchUp = (room, token, since) =>
+  request(historyPath(room) + (since ? '?since=' + encodeURIComponent(since) : ''), { token });
+export const fetchActivity = (room, token) =>
+  request('/stats/activity?room=' + encodeURIComponent(room), { token });
+export const fetchRooms = async token => (await request('/rooms', { token })).rooms;
+export const createRoom = (name, password, token) => request('/rooms/create', { token, body: { name, password } });
+export const joinRoom = (name, password, token) => request('/rooms/join', { token, body: { name, password } });
+export const fetchMembers = (room, token) => request(roomPath(room) + '/members', { token });
+export const addMember = (room, username, token) =>
+  request(roomPath(room) + '/members', { token, body: { username } });
+export const removeMember = (room, username, token) =>
+  request(roomPath(room) + '/members/' + encodeURIComponent(username), { token, method: 'DELETE' });
+export const leaveRoom = (room, token) => request(roomPath(room) + '/leave', { token, method: 'POST' });

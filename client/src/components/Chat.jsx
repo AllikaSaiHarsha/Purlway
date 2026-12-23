@@ -1,8 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { LockIcon, PeopleIcon, SyncIcon } from '@primer/octicons-react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownIcon, ArrowLeftIcon, ChevronDownIcon, ChevronUpIcon, LockIcon,
+  PeopleIcon, SearchIcon, SyncIcon, XIcon
+} from '@primer/octicons-react';
 import { getSocket } from '../hooks/useSocket.js';
-import { getToken, fetchHistory, fetchActivity, fetchCatchUp } from '../lib/auth.js';
+import { fetchHistory, fetchActivity, fetchCatchUp } from '../lib/auth.js';
 import Sidebar from './Sidebar.jsx';
 import MessageRow from './MessageRow.jsx';
 import Composer from './Composer.jsx';
@@ -10,629 +12,512 @@ import CatchUpPanel from './CatchUpPanel.jsx';
 import MembersPanel from './MembersPanel.jsx';
 import PurlwayLogo from './PurlwayLogo.jsx';
 
-// Messages stagger in on mount, like GitHub loading a timeline.
-const listVariants = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.045, delayChildren: 0.03 } }
-};
+const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const day = message => dayFormat.format(new Date(message.createdAt));
+const atBottom = el => el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 
-export default function Chat({ username, room, rooms, onLogout, catchUpRequest, onSelectRoom, onOpenRoomHub, onRefreshRooms, sidebarCollapsed }) {
+function readVisit(key) {
+  try {
+    const value = localStorage.getItem(key);
+    if (value && Number.isFinite(Date.parse(value))) return value;
+  } catch { /* Storage is optional. */ }
+  return '';
+}
+
+// History can arrive after live messages. Deduplicate by server ID and retain
+// only reactions that changed during this particular history request.
+function combine(current, incoming, changes) {
+  const merged = new Map(current.map(m => [m.id, m]));
+  for (const message of incoming) {
+    const reactions = changes?.get(message.id);
+    merged.set(message.id, reactions ? { ...message, reactions } : message);
+  }
+  return [...merged.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(-100);
+}
+
+function useRoomConnection({ room, token, username, onSessionExpired, onAccessLost }) {
   const [messages, setMessages] = useState([]);
-  const [historyUnavailable, setHistoryUnavailable] = useState(false);
-  const [input, setInput] = useState('');
   const [onlineUsers, setOnlineUsers] = useState([]);
-  const [typingUsers, setTypingUsers] = useState(new Set());
-  const [historyReady, setHistoryReady] = useState(false);
-  const [reactionsById, setReactionsById] = useState({});
-  const [dividerId, setDividerId] = useState(null);
-  const [highlightId, setHighlightId] = useState(null);
-  const [catchUpOpen, setCatchUpOpen] = useState(false);
-  const [catchUpAnchor, setCatchUpAnchor] = useState('');
-  const [activity, setActivity] = useState(null);
-  const [catchUpData, setCatchUpData] = useState(null);
-  const [activityLoading, setActivityLoading] = useState(false);
-  const [activityUnavailable, setActivityUnavailable] = useState(false);
-  const [sendError, setSendError] = useState('');
-  const [lastSeenAt, setLastSeenAt] = useState('');
-  const [accessDenied, setAccessDenied] = useState(null); // { room, removed? } or null
-  const [membersOpen, setMembersOpen] = useState(false);
-  const [connected, setConnected] = useState(true); // false while the socket is down
-  const [joinNotice, setJoinNotice] = useState('');
-  const bottomRef = useRef(null);
-  const messagesRef = useRef(null);
-  const stickToBottom = useRef(true);
-  const [showLatest, setShowLatest] = useState(false);
-  const typingTimeout = useRef(null);
-  const highlightTimer = useRef(null);
-  const handledCatchUp = useRef(0);
-  const activityRequest = useRef(0);
-  // Last-visit anchor: read once per room. StrictMode dev double-mounts the
-  // effect (run #1's cleanup writes the key), so run #2 must not re-read it.
-  const lastSeenInit = useRef({ room: null, value: '' });
+  const [typing, setTyping] = useState([]);
+  const [status, setStatus] = useState('Connecting…');
+  const [canRetry, setCanRetry] = useState(false);
+  const [history, setHistory] = useState('loading');
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const handlers = useRef({ onSessionExpired, onAccessLost });
+  const connection = useRef(null);
+
+  useLayoutEffect(() => {
+    handlers.current = { onSessionExpired, onAccessLost };
+  }, [onSessionExpired, onAccessLost]);
 
   useEffect(() => {
-    const token = getToken();
     const socket = getSocket(token);
-    let alive = true;
-    let joinRetryTimer;
-    const lastSeenKey = 'chat:lastseen:' + room;
-    let storedLastSeen = '';
-    try {
-      storedLastSeen = localStorage.getItem(lastSeenKey) || '';
-    } catch {
-      storedLastSeen = '';
-    }
-    if (lastSeenInit.current.room !== room) {
-      lastSeenInit.current = { room, value: storedLastSeen };
-    }
-    const prevVisitAt = lastSeenInit.current.value;
+    let revision = 0;
+    let timer;
+    let typingTimer;
+    let lastTyping = 0;
+    let pending;
+    let fetching = false;
+    let joined = false;
+    const typists = new Map();
 
-    // Fresh room (or user): reset everything, then recompute per-room state.
-    setMessages([]);
-    setHistoryUnavailable(false);
-    setInput('');
-    stickToBottom.current = true;
-    setShowLatest(false);
-    setReactionsById({});
-    setDividerId(null);
-    setHistoryReady(false);
-    setOnlineUsers([]);
-    setTypingUsers(new Set());
-    setLastSeenAt(prevVisitAt);
-    setActivity(null);
-    setCatchUpData(null);
-    setActivityLoading(false);
-    setActivityUnavailable(false);
-    setSendError('');
-    setJoinNotice('');
-    setCatchUpOpen(false);
-    setAccessDenied(null);
-    setMembersOpen(false);
-
-    // Join — and re-join after every reconnect. Listeners are installed before
-    // connecting so a fast handshake cannot race the first history response.
-    const joinNow = () => socket.emit('join_room', { room });
-    const onConnect = () => {
-      setConnected(true);
-      joinNow();
+    const reset = () => {
+      revision++;
+      joined = false;
+      connection.current = null;
+      clearTimeout(timer);
+      clearTimeout(typingTimer);
+      lastTyping = 0;
+      for (const handle of typists.values()) clearTimeout(handle);
+      typists.clear();
+      pending = null;
+      fetching = false;
     };
-    const onDisconnect = () => setConnected(false);
-    // "New" divider: first message after your previous visit to this room.
-    const placeDivider = (list) => {
-      if (!prevVisitAt || !Array.isArray(list)) return;
-      const anchor = new Date(prevVisitAt).getTime();
-      const first = list.find(
-        (m) => m.username !== 'system' && new Date(m.createdAt).getTime() > anchor
-      );
-      if (first) setDividerId((prev) => prev || first.id);
+    const disconnect = () => {
+      reset();
+      setOnlineUsers([]);
+      setTyping([]);
+      setStatus('Reconnecting…');
+      setCanRetry(true);
     };
-
-    // Pull reactions that ride along with history payloads.
-    const collectReactions = (list) => {
-      if (!Array.isArray(list)) return;
-      const map = {};
-      for (const m of list) {
-        if (m && Array.isArray(m.reactions) && m.reactions.length) map[m.id] = m.reactions;
+    const loseAccess = ({ room: target, reason = 'denied' }) => {
+      if (target !== room) return;
+      reset();
+      setMessages([]);
+      handlers.current.onAccessLost(room, reason);
+    };
+    const join = () => {
+      reset();
+      setStatus('Opening room…');
+      setCanRetry(false);
+      setError('');
+      setHistory('loading');
+      timer = setTimeout(() => {
+        setStatus('The room is taking longer than expected.');
+        setCanRetry(true);
+      }, 12000);
+      socket.emit('join_room', { room });
+    };
+    const historyReady = list => {
+      if (!joined || !pending || !Array.isArray(list)) return;
+      clearTimeout(timer);
+      const changes = pending;
+      pending = null;
+      const currentRoom = list.filter(m => m.room === room);
+      setMessages(previous => combine(previous, currentRoom, changes));
+      setHistory('ready');
+    };
+    const fallback = async () => {
+      if (!pending || !joined || fetching) return;
+      fetching = true;
+      clearTimeout(timer);
+      const generation = revision;
+      try {
+        const list = await fetchHistory(room, token);
+        if (generation === revision && pending) historyReady(list);
+      } catch (err) {
+        if (generation !== revision || !pending) return;
+        if (err.status === 403) return loseAccess({ room });
+        setHistory('failed');
+        // Keep recent reaction changes in case the socket history arrives late.
       }
-      if (Object.keys(map).length) setReactionsById((prev) => ({ ...map, ...prev }));
     };
-
-    // Skeletons never linger: show them until history lands (or 2.5s max)
-    const historyFallback = setTimeout(() => {
-      if (alive) setHistoryReady(true);
-    }, 2500);
-
-    // Fallback: authed REST history in case socket history missed
-    fetchHistory(room, token)
-      .then((data) => {
-        if (!alive) return;
-        setHistoryUnavailable(false);
-        if (Array.isArray(data) && data.length) {
-          setMessages((prev) => (prev.length ? prev : data));
-          collectReactions(data);
-          placeDivider(data);
+    const onTyping = active => {
+      clearTimeout(typingTimer);
+      if (!socket.connected || !joined) return;
+      if (active) {
+        if (Date.now() - lastTyping >= 1200) {
+          lastTyping = Date.now();
+          socket.volatile.emit('typing', { room, isTyping: true });
         }
-      })
-      .catch((e) => {
-        if (!alive) return;
-        if (e.message === 'unauthorized') onLogout?.();
-        else setHistoryUnavailable(true);
-      })
-      .finally(() => {
-        if (alive) setHistoryReady(true);
-      });
-
-    const onHistory = (msgs) => {
-      if (!alive) return;
-      setHistoryUnavailable(false);
-      setJoinNotice('');
-      if (Array.isArray(msgs)) {
-        setMessages((previous) => {
-          const combined = new Map(msgs.map((message) => [message.id, message]));
-          for (const message of previous) {
-            if (!combined.has(message.id)) combined.set(message.id, message);
-          }
-          return [...combined.values()]
-            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
-            .slice(-100);
-        });
-        collectReactions(msgs);
-        placeDivider(msgs);
+        typingTimer = setTimeout(() => onTyping(false), 1800);
+      } else if (lastTyping) {
+        lastTyping = 0;
+        socket.volatile.emit('typing', { room, isTyping: false });
       }
-      setHistoryReady(true);
     };
-    const onHistoryError = ({ room: failedRoom } = {}) => {
-      if (alive && (!failedRoom || failedRoom === room)) setHistoryUnavailable(true);
-    };
-    const onJoinRateLimited = ({ retryAfter = 5 } = {}) => {
-      if (!alive) return;
-      setJoinNotice(`Room switch is busy. Retrying in ${retryAfter} seconds.`);
-      clearTimeout(joinRetryTimer);
-      joinRetryTimer = setTimeout(() => {
-        if (alive && socket.connected) joinNow();
-      }, Math.max(1, Number(retryAfter) || 5) * 1000);
-    };
-    const onReceive = (msg) => {
-      if (!alive || msg?.room !== room) return;
-      if (!stickToBottom.current) setShowLatest(true);
-      setMessages((prev) => [...prev.slice(-99), msg]);
-    };
-    const appendEvent = (text) => {
-      if (!stickToBottom.current) setShowLatest(true);
-      setMessages((prev) => [...prev.slice(-99), {
-        id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        username: 'system',
-        text,
-        createdAt: new Date().toISOString()
-      }]);
-    };
-    const onReaction = ({ messageId, reactions }) => {
-      if (!alive || !messageId) return;
-      setReactionsById((prev) => ({ ...prev, [messageId]: Array.isArray(reactions) ? reactions : [] }));
-    };
-    const onMessageError = (payload = {}) => {
-      const { message, text } = payload;
-      if (typeof text === 'string' && text) {
-        setInput((current) => current ? `${text}\n${current}` : text);
-      }
-      setSendError(message || 'Message could not be sent. Please try again.');
-    };
-    const onUsers = (list) => setOnlineUsers(list || []);
-    const onJoined = ({ username: u }) => {
-      if (alive && u) appendEvent(`${u} joined`);
-    };
-    const onLeft = ({ username: u }) => {
-      if (alive && u) appendEvent(`${u} left`);
-    };
-    const onTyping = ({ username: u, isTyping }) => {
-      setTypingUsers((prev) => {
-        const next = new Set(prev);
-        if (isTyping) next.add(u);
-        else next.delete(u);
-        return next;
-      });
-    };
-    const onConnectError = (err) => {
-      if (err?.message?.includes('unauthorized')) onLogout?.();
-    };
-    // Server refused the join: this account isn't a member of the room.
-    const onDenied = ({ room: denied }) => setAccessDenied({ room: denied || room });
-    // Membership ended while we were inside: admin removal or our own leave.
-    const onRemoved = ({ room: removed, reason }) => {
-      setAccessDenied({ room: removed || room, removed: reason !== 'left', left: reason === 'left' });
-      onRefreshRooms?.();
+    const events = {
+      connect: join,
+      disconnect,
+      connect_error: err => {
+        if (err?.message?.includes('unauthorized')) handlers.current.onSessionExpired();
+        else disconnect();
+      },
+      session_expired: () => handlers.current.onSessionExpired(),
+      join_denied: loseAccess,
+      removed_from_room: loseAccess,
+      join_error: data => {
+        if (data.room !== room) return;
+        reset();
+        setStatus('Room access is temporarily unavailable.');
+        setCanRetry(true);
+      },
+      join_rate_limited: ({ room: target, retryAfter = 5 }) => {
+        if (target !== room) return;
+        clearTimeout(timer);
+        setStatus('Switching rooms too quickly. Retrying shortly…');
+        setCanRetry(false);
+        timer = setTimeout(join, retryAfter * 1000);
+      },
+      room_joined: data => {
+        if (data.room !== room) return;
+        clearTimeout(timer);
+        joined = true;
+        connection.current = { socket, onTyping };
+        setStatus('');
+        setCanRetry(false);
+        pending = new Map();
+        timer = setTimeout(fallback, 6000);
+      },
+      message_history: historyReady,
+      history_error: data => { if (data.room === room) fallback(); },
+      room_users: list => { if (joined) setOnlineUsers(list); },
+      user_typing: ({ username: name, isTyping }) => {
+        if (!joined || name === username) return;
+        clearTimeout(typists.get(name));
+        if (isTyping) {
+          typists.set(name, setTimeout(() => {
+            typists.delete(name);
+            setTyping([...typists.keys()]);
+          }, 4000));
+        } else typists.delete(name);
+        setTyping([...typists.keys()]);
+      },
+      receive_message: message => {
+        if (joined && message.room === room) setMessages(previous => combine(previous, [message]));
+      },
+      message_reaction: ({ messageId, reactions }) => {
+        if (!joined) return;
+        if (pending) {
+          pending.set(messageId, reactions);
+          if (pending.size > 100) pending.delete(pending.keys().next().value);
+        }
+        setMessages(previous => previous.map(m => m.id === messageId ? { ...m, reactions } : m));
+      },
+      reaction_error: data => { if (data.room === room) setError(data.message); }
     };
 
-    socket.on('message_history', onHistory);
-    socket.on('history_error', onHistoryError);
-    socket.on('join_rate_limited', onJoinRateLimited);
-    socket.on('receive_message', onReceive);
-    socket.on('message_reaction', onReaction);
-    socket.on('message_error', onMessageError);
-    socket.on('room_users', onUsers);
-    socket.on('user_joined', onJoined);
-    socket.on('user_left', onLeft);
-    socket.on('user_typing', onTyping);
-    socket.on('connect_error', onConnectError);
-    socket.on('join_denied', onDenied);
-    socket.on('removed_from_room', onRemoved);
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
-
-    if (socket.connected) joinNow();
+    for (const [name, fn] of Object.entries(events)) socket.on(name, fn);
+    if (socket.connected) join();
     else socket.connect();
-    setConnected(socket.connected);
 
     return () => {
-      alive = false;
-      clearTimeout(historyFallback);
-      clearTimeout(joinRetryTimer);
-      clearTimeout(typingTimeout.current);
-      if (socket.connected) socket.emit('typing', { room, isTyping: false });
-      activityRequest.current += 1;
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('message_history', onHistory);
-      socket.off('history_error', onHistoryError);
-      socket.off('join_rate_limited', onJoinRateLimited);
-      socket.off('receive_message', onReceive);
-      socket.off('message_reaction', onReaction);
-      socket.off('message_error', onMessageError);
-      socket.off('room_users', onUsers);
-      socket.off('user_joined', onJoined);
-      socket.off('user_left', onLeft);
-      socket.off('user_typing', onTyping);
-      socket.off('connect_error', onConnectError);
-      socket.off('join_denied', onDenied);
-      socket.off('removed_from_room', onRemoved);
-      // remember this visit so next time we can show what you missed
-      try {
-        localStorage.setItem(lastSeenKey, new Date().toISOString());
-      } catch {
-        /* storage unavailable: skip */
-      }
+      for (const [name, fn] of Object.entries(events)) socket.off(name, fn);
+      onTyping(false);
+      reset();
       socket.disconnect();
     };
-  }, [username, room]);
+  }, [token, room, username, attempt]);
 
-  useEffect(() => {
-    if (historyReady && stickToBottom.current) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages, historyReady]);
+  const react = useCallback((messageId, emoji) => {
+    const socket = connection.current?.socket;
+    if (!socket?.connected) return setError('Reconnect to react to a message.');
+    setError('');
+    socket.emit('toggle_reaction', { room, messageId, emoji });
+  }, [room]);
 
-  const onMessagesScroll = () => {
-    const el = messagesRef.current;
-    if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
-    stickToBottom.current = atBottom;
-    if (atBottom) setShowLatest(false);
-  };
-
-  const jumpToLatest = () => {
-    stickToBottom.current = true;
-    setShowLatest(false);
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  useEffect(() => () => clearTimeout(highlightTimer.current), []);
-
-  const openCatchUp = () => {
-    setMembersOpen(false);
-    setCatchUpAnchor(lastSeenAt);
-    const nowIso = new Date().toISOString();
-    setLastSeenAt(nowIso);
-    try {
-      localStorage.setItem('chat:lastseen:' + room, nowIso);
-    } catch {
-      /* storage unavailable: skip */
-    }
-    setCatchUpOpen(true);
-    setActivityLoading(true);
-    setCatchUpData(null);
-    setActivityUnavailable(false);
-    const requestId = ++activityRequest.current;
-    const token = getToken();
-    Promise.allSettled([
-      fetchActivity(room, token),
-      fetchCatchUp(room, token, lastSeenAt)
-    ]).then(([activityResult, catchUpResult]) => {
-      if (activityRequest.current !== requestId) return;
-      setActivity(activityResult.status === 'fulfilled' ? activityResult.value : { days: {}, mineDays: {} });
-      setActivityUnavailable(activityResult.status === 'rejected' || activityResult.value?.partial === true);
-      if (catchUpResult.status === 'fulfilled') {
-        const data = catchUpResult.value;
-        setCatchUpData(Array.isArray(data)
-          ? { messages: data, totalCount: null, peopleCount: null, partial: false }
-          : data);
-      } else {
-        setCatchUpData({ messages, totalCount: null, peopleCount: null, partial: true });
-      }
-      setActivityLoading(false);
+  const send = text => new Promise((resolve, reject) => {
+    const socket = connection.current?.socket;
+    if (!socket?.connected) return reject(new Error('Reconnect before sending.'));
+    socket.timeout(12000).emit('send_message', { room, text }, (err, reply) => {
+      if (err) return reject(new Error('Delivery is unconfirmed. Check the room before sending again.'));
+      if (!reply?.ok) return reject(new Error(reply?.message || 'Message could not be sent.'));
+      resolve();
     });
-  };
+  });
 
-  // Triggered from the command palette ("Catch me up").
-  useEffect(() => {
-    if (catchUpRequest && catchUpRequest !== handledCatchUp.current) {
-      handledCatchUp.current = catchUpRequest;
-      openCatchUp();
+  return {
+    messages, onlineUsers, typing, status, history, error, setError, react, send, canRetry,
+    onTyping: active => connection.current?.onTyping(active),
+    retry: () => {
+      setStatus('Connecting…');
+      setCanRetry(false);
+      setOnlineUsers([]);
+      setTyping([]);
+      setHistory('loading');
+      setAttempt(n => n + 1);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  };
+}
+
+function RoomSearch({ messages, onSelect, onClose }) {
+  const [query, setQuery] = useState('');
+  const [index, setIndex] = useState(0);
+  const term = query.trim().toLowerCase();
+  const matches = useMemo(() => term ? messages.filter(m =>
+    m.text.toLowerCase().includes(term) || m.username.toLowerCase().includes(term)
+  ).reverse() : [], [term, messages]);
+  const count = matches.length;
+  const position = count ? index % count : 0;
+  const id = matches[position]?.id;
+  const move = step => count && setIndex((position + count + step) % count);
+  useEffect(() => onSelect(id), [id, onSelect]);
+  return (
+    <div role="search" className="room-search">
+      <SearchIcon size={16} />
+      <input id="room-search" type="search" autoFocus aria-label="Search recent messages"
+        placeholder="Find text or people in the last 100 messages" value={query}
+        onChange={event => { setQuery(event.target.value); setIndex(0); }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+          if (event.key === 'Enter') { event.preventDefault(); move(event.shiftKey ? -1 : 1); }
+        }} />
+      <span role="status">{term && (count ? (position + 1) + ' / ' + count : 'No matches')}</span>
+      <button type="button" className="icon-btn" disabled={!count} aria-label="Older result" onClick={() => move(1)}>
+        <ChevronUpIcon size={16} />
+      </button>
+      <button type="button" className="icon-btn" disabled={!count} aria-label="Newer result" onClick={() => move(-1)}>
+        <ChevronDownIcon size={16} />
+      </button>
+      <button type="button" className="icon-btn" aria-label="Close search" onClick={onClose}>
+        <XIcon size={16} />
+      </button>
+    </div>
+  );
+}
+
+function Recap({ room, token, me, messages, anchor, onJump, onClose }) {
+  const [attempt, setAttempt] = useState(0);
+  const [data, setData] = useState(null);
+  const [snapshot] = useState(messages);
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([fetchActivity(room, token), fetchCatchUp(room, token, anchor)])
+      .then(([activity, recap]) => {
+        if (!active) return;
+        setData({
+          activity: activity.status === 'fulfilled' ? activity.value : null,
+          activityUnavailable: activity.status === 'rejected' || !!activity.value?.partial,
+          catchUpData: recap.status === 'rejected'
+            ? { messages: snapshot, partial: true }
+            : Array.isArray(recap.value) ? { messages: recap.value } : recap.value
+        });
+      });
+    return () => { active = false; };
+    // Preserve the snapshot while the user reads, even as new messages arrive.
+  }, [room, token, anchor, attempt, snapshot]);
+  return (
+    <CatchUpPanel me={me} room={room} messages={messages} lastSeenAt={anchor}
+      {...data} loading={!data} onClose={onClose} onJump={onJump}
+      onRetry={() => { setData(null); setAttempt(n => n + 1); }} />
+  );
+}
+
+export default function Chat({
+  room, username, token, drafts, rooms, collapsed, onSelectRoom, onOpenRoomHub,
+  onExit, onAccessLost, onSessionExpired, catchUpRequest
+}) {
+  const {
+    messages, onlineUsers, typing, status, history, error, setError, react, send, onTyping, canRetry, retry
+  } = useRoomConnection({ room, username, token, onSessionExpired, onAccessLost });
+  const [panel, setPanel] = useState('');
+  const [search, setSearch] = useState(false);
+  const [hit, setHit] = useState(null);
+  const [showLatest, setShowLatest] = useState(false);
+  const composer = useRef(null);
+  const scroller = useRef(null);
+  const searchTrigger = useRef(null);
+  const heading = useRef(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, []);
+  const following = useRef(true);
+  const priorRequest = useRef(catchUpRequest);
+  const visitKey = 'chat:lastseen:' + username + ':' + room;
+  const [anchor] = useState(() => readVisit(visitKey));
+  const [divider, setDivider] = useState(null);
+  const latest = messages.at(-1);
+  const info = rooms.find(item => item.name === room);
+  const ready = history === 'ready' && !status;
+
+  useEffect(() => {
+    if (catchUpRequest === priorRequest.current) return;
+    priorRequest.current = catchUpRequest;
+    setPanel('recap');
   }, [catchUpRequest]);
 
-  const jumpTo = (id) => {
-    setCatchUpOpen(false);
-    setHighlightId(id);
-    clearTimeout(highlightTimer.current);
-    highlightTimer.current = setTimeout(() => setHighlightId((h) => (h === id ? null : h)), 2000);
-    requestAnimationFrame(() => {
-      document.getElementById('msg-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  useEffect(() => {
+    if (!ready || !anchor || divider !== null) return;
+    setDivider(messages.find(m => Date.parse(m.createdAt) > Date.parse(anchor))?.id || '');
+  }, [ready, anchor, messages, divider]);
+
+  useEffect(() => {
+    const shortcut = event => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'f' &&
+          !event.altKey && !event.isComposing && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        setSearch(true);
+        document.getElementById('room-search')?.focus();
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
+
+  const markRead = useCallback(() => {
+    if (!ready || document.hidden || panel || !following.current) return;
+    try {
+      const seen = readVisit(visitKey);
+      const readThrough = latest?.createdAt || new Date().toISOString();
+      if (!seen || Date.parse(seen) < Date.parse(readThrough)) {
+        localStorage.setItem(visitKey, readThrough);
+      }
+    } catch { /* Message history stays available without persistent storage. */ }
+  }, [ready, latest, visitKey, panel]);
+
+  useEffect(() => {
+    markRead();
+    document.addEventListener('visibilitychange', markRead);
+    return () => document.removeEventListener('visibilitychange', markRead);
+  }, [markRead]);
+
+  // Markdown, images, the expanding composer and the soft keyboard can resize
+  // the log independently. Never move a reader who has scrolled up.
+  useLayoutEffect(() => {
+    const log = scroller.current;
+    const resize = new ResizeObserver(() => {
+      if (following.current) log.scrollTop = log.scrollHeight;
     });
-  };
+    resize.observe(log);
+    resize.observe(log.firstElementChild);
+    return () => resize.disconnect();
+  }, []);
 
-  const react = (messageId, emoji) => {
-    getSocket().emit('toggle_reaction', { room, messageId, emoji });
-  };
-
-  const send = () => {
-    const text = input.trim();
-    if (!text || !connected) return;
-    setSendError('');
-    getSocket().emit('send_message', { room, text });
-    stickToBottom.current = true;
+  const jumpLatest = () => {
+    following.current = true;
     setShowLatest(false);
-    setInput('');
-    getSocket().emit('typing', { room, isTyping: false });
+    scroller.current.scrollTop = scroller.current.scrollHeight;
+    markRead();
   };
-
-  const handleTyping = (v) => {
-    setInput(v);
-    setSendError('');
-    const socket = getSocket();
-    clearTimeout(typingTimeout.current);
-    if (!socket.connected) return;
-    socket.emit('typing', { room, isTyping: true });
-    typingTimeout.current = setTimeout(() => {
-      if (socket.connected) socket.emit('typing', { room, isTyping: false });
-    }, 1000);
+  const scroll = e => {
+    following.current = atBottom(e.currentTarget);
+    setShowLatest(!following.current);
+    if (following.current) markRead();
   };
+  const jump = useCallback(id => {
+    setHit(id);
+    if (!id) return;
+    const row = document.getElementById('msg-' + id);
+    if (!row) return;
+    following.current = false;
+    row.scrollIntoView({ block: 'center' });
+    following.current = atBottom(scroller.current);
+    setShowLatest(!following.current);
+  }, []);
+  useEffect(() => {
+    if (!hit || search) return;
+    const handle = setTimeout(() => setHit(null), 2500);
+    return () => clearTimeout(handle);
+  }, [hit, search]);
 
-  const othersTyping = [...typingUsers].filter((u) => u !== username);
-  // Rooms you created come with admin powers (manage members).
-  const isAdmin = !!(rooms || []).find((r) => r.name === room)?.admin;
+  const closeSearch = () => {
+    setSearch(false);
+    setHit(null);
+    searchTrigger.current?.focus();
+  };
+  const reply = useCallback(message => composer.current?.quote(message), []);
+  const typingLabel = typing.length > 2
+    ? typing.length + ' people are typing…'
+    : typing.join(' and ') + (typing.length === 1 ? ' is typing…' : ' are typing…');
 
   return (
     <div className="chat-layout">
-      <Sidebar
-        username={username}
-        room={room}
-        rooms={rooms}
-        onlineUsers={onlineUsers}
-        onSelectRoom={onSelectRoom}
-        onOpenRoomHub={onOpenRoomHub}
-        collapsed={sidebarCollapsed}
-      />
-
+      <Sidebar username={username} room={room} rooms={rooms} onlineUsers={onlineUsers}
+        onSelectRoom={onSelectRoom} onOpenRoomHub={onOpenRoomHub} collapsed={collapsed} />
       <main className="chat-main">
         <header className="chat-header">
-          <h1 className="room-name">
-            <span className="room-hash" aria-hidden="true">#</span>
-            <span className="room-text">{room}</span>
-          </h1>
-          {isAdmin && (
-            <motion.button
-              whileTap={{ scale: 0.97 }}
-              type="button"
-              className="ghost catchup-btn"
-              title="Manage the members of this room"
-              onClick={() => {
-                setCatchUpOpen(false);
-                setMembersOpen(true);
-              }}
-            >
-              <PeopleIcon size={14} />
-              <span className="catchup-btn-label">Members</span>
-            </motion.button>
-          )}
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            type="button"
-            className="ghost catchup-btn"
-            title="Recap what you missed"
-            onClick={openCatchUp}
-          >
-            <SyncIcon size={14} />
-            <span className="catchup-btn-label">Catch me up</span>
-          </motion.button>
-          <motion.span
-            key={onlineUsers.length}
-            className="count-badge"
-            initial={{ scale: 0.85, opacity: 0.5 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-          >
-            {onlineUsers.length} online
-          </motion.span>
+          <button type="button" className="icon-btn" title="Back to rooms" aria-label="Back to rooms" onClick={onExit}>
+            <ArrowLeftIcon size={17} />
+          </button>
+          <div className="room-title">
+            <h1 ref={heading} tabIndex={-1} title={'#' + room + (info?.locked ? ' · Password protected' : '')}>
+              <span aria-hidden="true">#</span>
+              <span>{room}</span>
+              {info?.locked && <LockIcon size={14} aria-hidden="true" />}
+            </h1>
+            <span className="room-presence">{!status && <><i />{onlineUsers.length} online</>}</span>
+          </div>
+          <button type="button" className="icon-btn" ref={searchTrigger}
+            title="Find in recent messages (Ctrl/⌘ + Shift + F)" aria-label="Find in recent messages" aria-keyshortcuts="Control+Shift+f Meta+Shift+f" aria-expanded={search}
+            onClick={() => search ? closeSearch() : setSearch(true)}>
+            <SearchIcon size={17} />
+          </button>
+          <button type="button" className="room-action"
+            aria-label={room === 'general' ? 'Online now' : 'Members'}
+            title={room === 'general' ? 'Online now' : 'Members'}
+            onClick={() => setPanel('members')}>
+            <PeopleIcon size={17} /><span>{room === 'general' ? 'Online now' : 'Members'}</span>
+          </button>
+          <button type="button" className="room-action recap" aria-label="Catch me up" title="Catch me up"
+            onClick={() => setPanel('recap')}>
+            <SyncIcon size={16} /><span>Catch me up</span>
+          </button>
         </header>
 
-        <AnimatePresence>
-          {!connected && (
-            <motion.div
-              className="reconnect-banner"
-              role="status"
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-            >
-              <span className="reconnect-dot" aria-hidden="true" />
-              Reconnecting — sending is paused until the connection is back.
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {joinNotice && <div className="reconnect-banner" role="status">{joinNotice}</div>}
-
-        {accessDenied && (
-          <div className="access-banner" role="alert">
-            <LockIcon size={14} />
-            <span>
-              {accessDenied.left ? (
-                <>
-                  You left <strong>#{accessDenied.room}</strong> — rejoin anytime with its password.
-                </>
-              ) : accessDenied.removed ? (
-                <>
-                  You were removed from <strong>#{accessDenied.room}</strong> by its admin.
-                </>
-              ) : (
-                <>
-                  <strong>#{accessDenied.room}</strong> is private — this account isn't a member of it.
-                </>
-              )}
-            </span>
-            <button type="button" className="ghost" onClick={onOpenRoomHub}>
-              Your rooms
+        {search && <RoomSearch messages={messages} onSelect={jump} onClose={closeSearch} />}
+        {(status || history === 'failed') && (
+          <div role="status" className="chat-notice">
+            {status || 'Recent message history could not be loaded.'}
+            {(canRetry || history === 'failed') && <button type="button" className="link-btn" onClick={retry}>Try again</button>}
+          </div>
+        )}
+        {error && (
+          <div className="chat-notice alert" role="alert">
+            {error}
+            <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError('')}>
+              <XIcon size={16} />
             </button>
           </div>
         )}
 
-        <motion.div
-          ref={messagesRef}
-          className="messages"
-          role="log"
-          aria-label={`Messages in #${room}`}
-          aria-live="polite"
-          aria-relevant="additions"
-          onScroll={onMessagesScroll}
-          variants={listVariants}
-          initial="hidden"
-          animate="show"
-        >
-          {!historyReady && messages.length === 0 && (
-            <div className="skeleton-wrap" aria-hidden="true">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="comment glass-card skeleton" style={{ animationDelay: `${i * 150}ms` }}>
-                  <div className="skeleton-header">
-                    <span className="skeleton-circle" />
-                    <span className="skeleton-bar" style={{ width: 92 }} />
-                    <span className="skeleton-bar skeleton-dim" style={{ width: 58 }} />
-                  </div>
-                  <div className="skeleton-body">
-                    <span className="skeleton-bar" style={{ width: `${62 - i * 9}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          {historyReady && historyUnavailable && messages.length === 0 && (
-            <div className="empty-state" role="alert">
-              <h2 className="empty-title">Messages are temporarily unavailable</h2>
-              <p className="empty-text">Check your connection and try again.</p>
-            </div>
-          )}
-          {historyReady && !historyUnavailable && messages.length === 0 && (
-            <motion.div
-              className="empty-state"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-            >
-              <span className="empty-icon" aria-hidden="true">
-                <PurlwayLogo size={26} />
-              </span>
-              <h2 className="empty-title">Welcome to #{room}</h2>
-              <p className="empty-text">
-                This is the start of the room. Send the first message — everyone who joins later will see it.
-              </p>
-              <motion.button
-                whileTap={{ scale: 0.98 }}
-                type="button"
-                onClick={() => document.getElementById('composer-input')?.focus()}
-              >
-                Say hello
-              </motion.button>
-            </motion.div>
-          )}
-          {messages.map((m) => (
-            <Fragment key={m.id}>
-              {m.id === dividerId && (
-                <div className="new-divider" aria-label="New messages">
-                  <span>New</span>
+        <div className="chat-viewport">
+          <div ref={scroller} className="chat-log" role="log" aria-label={'Messages in #' + room}
+            aria-live="polite" aria-relevant="additions" tabIndex={0} onScroll={scroll}>
+            <div className="chat-list">
+              {!messages.length && ready && (
+                <div className="chat-empty">
+                  <span className="brand-badge"><PurlwayLogo size={30} /></span>
+                  <h2>Welcome to #{room}</h2>
+                  <p>{info?.admin ? 'Invite teammates from Members or start with a message.' :
+                    'Send the first message to get the conversation started.'}</p>
+                  <button type="button" className="btn" onClick={() => composer.current.focus()}>Say hello</button>
                 </div>
               )}
-              <MessageRow
-                message={m}
-                own={m.username === username}
-                me={username}
-                reactions={reactionsById[m.id] || []}
-                onReact={react}
-                highlighted={highlightId === m.id}
-              />
-            </Fragment>
-          ))}
-          <div ref={bottomRef} />
-        </motion.div>
-
-        <AnimatePresence>
+              {!messages.length && !status && history === 'loading' && (
+                <div className="chat-empty" role="status"><span className="spinner" /> Loading messages…</div>
+              )}
+              {messages.map((m, index) => (
+                <Fragment key={m.id}>
+                  {(!index || day(m) !== day(messages[index - 1])) && (
+                    <div className="chat-divider">{day(m)}</div>
+                  )}
+                  {m.id === divider && <div className="chat-divider unread">New messages</div>}
+                  <MessageRow message={m} me={username} onReact={react} onReply={reply} highlighted={hit === m.id} />
+                </Fragment>
+              ))}
+            </div>
+          </div>
           {showLatest && (
-            <motion.button
-              type="button"
-              className="jump-latest"
-              onClick={jumpToLatest}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 8 }}
-            >
-              New messages · jump to latest
-            </motion.button>
+            <button type="button" className="btn jump-latest" onClick={jumpLatest}>
+              <ArrowDownIcon size={15} /> Jump to latest
+            </button>
           )}
-        </AnimatePresence>
-
-        <div className="typing" aria-live="polite">
-          <AnimatePresence mode="wait">
-            {othersTyping.length > 0 && (
-              <motion.span
-                key={othersTyping.join(',')}
-                className="typing-line"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -2 }}
-                transition={{ duration: 0.15 }}
-              >
-                <span className="typing-dots" aria-hidden="true">
-                  {[0, 1, 2].map((i) => (
-                    <motion.span
-                      key={i}
-                      className="typing-dot"
-                      animate={{ y: [0, -3, 0], opacity: [0.35, 1, 0.35] }}
-                      transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut', delay: i * 0.12 }}
-                    />
-                  ))}
-                </span>
-                {othersTyping.join(', ')} typing
-              </motion.span>
-            )}
-          </AnimatePresence>
         </div>
 
-        <Composer
-          value={input}
-          offline={!connected}
-          onChange={(e) => handleTyping(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-          onSend={send}
-        />
-        {sendError && <p className="error-note send-error" role="alert">{sendError}</p>}
+        <div className="chat-typing" role="status">{typing.length > 0 && typingLabel}</div>
+        <Composer ref={composer} room={room} drafts={drafts} online={!status}
+          onTyping={onTyping} onSend={async text => { await send(text); if (scroller.current) jumpLatest(); }} />
 
-        <AnimatePresence>
-          {membersOpen && isAdmin && (
-            <MembersPanel
-              me={username}
-              room={room}
-              onlineUsers={onlineUsers}
-              onClose={() => setMembersOpen(false)}
-            />
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {catchUpOpen && (
-            <CatchUpPanel
-              me={username}
-              room={room}
-              messages={messages}
-              catchUpData={catchUpData}
-              lastSeenAt={catchUpAnchor}
-              activity={activity}
-              activityUnavailable={activityUnavailable}
-              loading={activityLoading}
-              onClose={() => setCatchUpOpen(false)}
-              onJump={jumpTo}
-            />
-          )}
-        </AnimatePresence>
+        {panel === 'members' && (
+          <MembersPanel me={username} room={room} onlineUsers={onlineUsers} onClose={() => setPanel('')} />
+        )}
+        {panel === 'recap' && (
+          <Recap room={room} me={username} token={token} messages={messages} anchor={anchor}
+            onClose={() => setPanel('')}
+            onJump={id => { setPanel(''); setSearch(false); jump(id); }} />
+        )}
       </main>
     </div>
   );

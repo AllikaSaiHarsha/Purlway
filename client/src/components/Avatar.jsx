@@ -1,4 +1,4 @@
-const PALETTE = ['#1f6feb', '#2f81f7', '#8957e5', '#a371f7', '#da3633', '#db6d28'];
+const PALETTE = ['#a6c3e6', '#9dccc0', '#d3b1ea', '#e9c17f', '#edaaa3', '#a8cca0'];
 
 function colorFor(name) {
   let hash = 0;

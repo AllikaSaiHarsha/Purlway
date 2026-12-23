@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
@@ -26,15 +26,17 @@ function findLanguage(node) {
 
 // Fenced code block: language label, copy button, horizontal scroll.
 function CodeBlock({ node, children }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState('');
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const text = extractText(node);
   const lang = findLanguage(node);
 
   const copy = async () => {
-    if (await copyText(text)) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }
+    const copied = await copyText(text);
+    clearTimeout(timer.current);
+    setStatus(copied ? 'Copied' : 'Copy failed');
+    timer.current = setTimeout(() => setStatus(''), 2000);
   };
 
   return (
@@ -44,11 +46,11 @@ function CodeBlock({ node, children }) {
         <button
           type="button"
           className="code-copy"
-          aria-label={copied ? 'Copied' : 'Copy code'}
+          aria-label={status || 'Copy code'}
           onClick={copy}
         >
-          {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-          {copied ? 'Copied!' : 'Copy'}
+          {status === 'Copied' ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+          <span role="status">{status || 'Copy'}</span>
         </button>
       </div>
       <pre>{children}</pre>
@@ -56,7 +58,38 @@ function CodeBlock({ node, children }) {
   );
 }
 
+// Do not contact a sender-selected host until the reader chooses to load it.
+function Attachment({ src, alt }) {
+  const [loaded, setLoaded] = useState('');
+  const [error, setError] = useState(false);
+  let url;
+  try {
+    url = new URL(src);
+  } catch {
+    return <span>{alt || 'Image unavailable'}</span>;
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) return <span>{alt || 'Image unavailable'}</span>;
+  if (loaded === src && !error) {
+    return (
+      <img src={src} alt={alt || 'Shared image'} referrerPolicy="no-referrer"
+        loading="lazy" decoding="async" onError={() => setError(true)} />
+    );
+  }
+  return (
+    <button type="button" className="md-image"
+      onClick={event => {
+        // A Markdown image can also be wrapped in an external link.
+        event.preventDefault();
+        setLoaded(src);
+        setError(false);
+      }}>
+      {error ? 'Retry image' : 'Load image'} from {url.host}{alt && ' · ' + alt}
+    </button>
+  );
+}
+
 const components = {
+  img: Attachment,
   pre: CodeBlock,
   // Links open in a new tab; markdown HTML is escaped by react-markdown by default.
   a: ({ href, children }) => (
@@ -67,7 +100,7 @@ const components = {
 };
 
 // Renders message text as GitHub-flavored markdown with syntax highlighting.
-export default function MarkdownBody({ text }) {
+function MarkdownBody({ text }) {
   return (
     <div className="markdown">
       <Markdown
@@ -80,3 +113,5 @@ export default function MarkdownBody({ text }) {
     </div>
   );
 }
+
+export default memo(MarkdownBody);

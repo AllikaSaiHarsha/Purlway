@@ -1,217 +1,202 @@
-import { motion } from 'framer-motion';
-import { CheckCircleIcon, GraphIcon, SyncIcon, XIcon } from '@primer/octicons-react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightIcon, CheckCircleIcon } from '@primer/octicons-react';
 import Avatar from './Avatar.jsx';
+import Dialog, { PanelHeader } from './Dialog.jsx';
 
-// "Catch me up": a recap of what happened since your last visit
-// plus a 12-week activity heatmap for the room.
-export default function CatchUpPanel({ me, room, messages, catchUpData, lastSeenAt, activity, activityUnavailable, loading, onClose, onJump }) {
-  const recapMessages = catchUpData?.messages || messages;
-  const chatMsgs = recapMessages.filter((m) => m.username !== 'system');
-  const anchor = lastSeenAt ? new Date(lastSeenAt).getTime() : 0;
-  let missed = anchor ? chatMsgs.filter((m) => new Date(m.createdAt).getTime() > anchor) : [];
-  if (!anchor) missed = chatMsgs.slice(-25);
+const WEEKS = 12;
+const DAYS = WEEKS * 7;
+const MS_PER_DAY = 86400000;
+const shortDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' });
+const messageCount = count => count.toLocaleString() + (count === 1 ? ' message' : ' messages');
 
-  const people = [...new Set(missed.map((m) => m.username))];
-  const missedCount = catchUpData?.totalCount ?? missed.length;
-  const peopleCount = catchUpData?.peopleCount ?? people.length;
+function buildDays(activity, mine) {
+  // The API groups by UTC date. Use its clock for the window, even if the
+  // browser is in a different time zone or the device clock has drifted.
+  const today = activity.today || new Date().toISOString().slice(0, 10);
+  const end = Date.parse(today + 'T00:00:00Z');
+  const counts = mine ? activity.mineDays : activity.days;
+  return Array.from({ length: DAYS }, (_, index) => {
+    const date = new Date(end - (DAYS - 1 - index) * MS_PER_DAY);
+    const key = date.toISOString().slice(0, 10);
+    return { date, key, count: counts?.[key] || 0 };
+  });
+}
 
-  // Most recent message per person, up to 4 people.
-  const highlights = [];
-  const seenAuthors = new Set();
-  for (let i = missed.length - 1; i >= 0 && highlights.length < 4; i -= 1) {
-    const m = missed[i];
-    if (!seenAuthors.has(m.username)) {
-      seenAuthors.add(m.username);
-      highlights.push(m);
-    }
-  }
+function Activity({ activity }) {
+  const [mine, setMine] = useState(false);
+  const [selected, setSelected] = useState(DAYS - 1);
+  const [hovered, setHovered] = useState(null);
+  const buttons = useRef([]);
+  const viewport = useRef(null);
+  useLayoutEffect(() => {
+    // Keep the latest week visible when a narrow device needs scrolling.
+    viewport.current.scrollLeft = viewport.current.scrollWidth;
+  }, []);
+  const cells = useMemo(() => buildDays(activity, mine), [activity, mine]);
+  const day = cells[hovered ?? selected];
+  const total = cells.reduce((sum, cell) => sum + cell.count, 0);
+  const activeDays = cells.filter(cell => cell.count).length;
+  let streak = 0;
+  for (let i = cells.at(-1).count ? DAYS - 1 : DAYS - 2; i >= 0 && cells[i].count; i--) streak++;
 
-  const days = activity?.days || {};
-  const mineDays = activity?.mineDays || {};
-  const weeks = buildWeeks(days);
-  const myTotal = Object.values(mineDays).reduce((a, b) => a + b, 0);
-  const roomTotal = Object.values(days).reduce((a, b) => a + b, 0);
-  const best = Object.entries(days).sort((a, b) => b[1] - a[1])[0];
-  const streak = streakFrom(mineDays);
+  // Each column is one week, so horizontal movement shifts by seven days.
+  const navigate = (event, index) => {
+    const weekdayIndex = index % 7;
+    const moves = {
+      ArrowLeft: index - 7,
+      ArrowRight: index + 7,
+      ArrowUp: weekdayIndex > 0 ? index - 1 : index,
+      ArrowDown: weekdayIndex < 6 ? index + 1 : index,
+      Home: event.ctrlKey ? 0 : weekdayIndex,
+      End: event.ctrlKey ? DAYS - 1 : DAYS - 7 + weekdayIndex
+    };
+    const next = moves[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    buttons.current[next]?.focus();
+  };
 
   return (
-    <motion.aside
-      className="catchup-panel"
-      role="dialog"
-      aria-label="Catch me up"
-      initial={{ opacity: 0, y: -8, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -6, scale: 0.98 }}
-      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-    >
-      <header className="catchup-head">
-        <span className="catchup-title">
-          <SyncIcon size={14} />
-          Catch me up
-        </span>
-        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-          <XIcon size={14} />
-        </button>
-      </header>
-
-      <p className="catchup-sub">
-        {catchUpData?.partial
-          ? `Showing ${missed.length} recent message${missed.length === 1 ? '' : 's'} available in this session.`
-          : missedCount === 0
-            ? `You're all caught up in #${room}.`
-            : anchor
-              ? `${missedCount} new message${missedCount === 1 ? '' : 's'} from ${peopleCount} ${
-                  peopleCount === 1 ? 'person' : 'people'
-                } while you were away.`
-              : `Latest activity in #${room}.`}
-      </p>
-
-      {highlights.length > 0 ? (
-        <div className="catchup-list">
-          {highlights.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              className="catchup-item"
-              title="Jump to message"
-              onClick={() => onJump(m.id)}
-            >
-              <Avatar name={m.username} size={20} own={m.username === me} />
-              <span className="catchup-item-text">
-                <span className="catchup-item-name">{m.username}</span>
-                <span className="catchup-item-snippet">{m.text}</span>
-              </span>
-            </button>
-          ))}
+    <section className="pw-activity" aria-label="Activity over the last 12 weeks">
+      <div className="pw-chart-head">
+        <h3>Last 12 weeks</h3>
+        <div role="group" aria-label="Show activity for" className="pw-switch">
+          <button type="button" aria-pressed={!mine} onClick={() => setMine(false)}>Room</button>
+          <button type="button" aria-pressed={mine} onClick={() => setMine(true)}>You</button>
         </div>
-      ) : missedCount > 0 ? (
-        <div className="catchup-empty" role="status">
-          The recap count is available, but message previews could not be loaded.
-        </div>
-      ) : (
-        <div className="catchup-empty">
-          <CheckCircleIcon size={14} />
-          Nothing new to recap
-        </div>
-      )}
-
-      <div className="catchup-divider">
-        <GraphIcon size={13} />
-        Your activity · last 12 weeks
       </div>
-
-      {loading ? (
-        <div className="heat-skeleton" aria-hidden="true">
-          {[0, 1, 2].map((i) => (
-            <span key={i} className="skeleton-bar" />
+      <dl className="pw-stats" aria-live="polite" aria-atomic="true">
+        <div><dt>Messages</dt><dd>{total.toLocaleString()}</dd></div>
+        <div><dt>Active days</dt><dd>{activeDays}</dd></div>
+        <div><dt>Day streak</dt><dd>{streak}</dd></div>
+      </dl>
+      <div className="pw-chart-scroll" ref={viewport}>
+        <div className="pw-grid" role="grid" aria-label={mine ? 'Your daily messages' : 'Daily room messages'}
+          aria-describedby="pw-grid-help" onMouseLeave={() => setHovered(null)}>
+          {Array.from({ length: 7 }, (_, row) => (
+            <div role="row" key={row}>
+              <span role="rowheader">{weekday.format(cells[row].date)}</span>
+              {Array.from({ length: WEEKS }, (_, week) => {
+                const index = week * 7 + row;
+                const cell = cells[index];
+                const level = [1, 3, 6, 10].filter(min => cell.count >= min).length;
+                return (
+                  <div role="gridcell" key={cell.key}>
+                    <button
+                      type="button"
+                      ref={node => { buttons.current[index] = node; }}
+                      aria-label={longDate.format(cell.date) + ', ' + messageCount(cell.count)}
+                      aria-pressed={selected === index}
+                      tabIndex={selected === index ? 0 : -1}
+                      data-level={level}
+                      onMouseEnter={() => setHovered(index)}
+                      onClick={() => { setHovered(null); setSelected(index); }}
+                      onFocus={() => { setHovered(null); setSelected(index); }}
+                      onKeyDown={event => navigate(event, index)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           ))}
         </div>
-      ) : (
-        <>
-          {activityUnavailable ? (
-            <p className="catchup-empty" role="status">Activity data is temporarily unavailable.</p>
-          ) : (
-            <div className="heatmap" role="grid" aria-label="Daily message activity over the last 12 weeks">
-              {weeks.map((week, wi) => (
-                <div className="heat-col" role="row" key={wi}>
-                  {week.map((cell, di) =>
-                    cell ? (
-                      <div
-                        key={cell.key}
-                        className={'heat-cell lv' + level(cell.count)}
-                        title={`${cell.count} message${cell.count === 1 ? '' : 's'} on ${cell.key}`}
-                        role="gridcell"
-                        aria-label={`${cell.key}: ${cell.count} message${cell.count === 1 ? '' : 's'}`}
-                      />
-                    ) : (
-                      <div key={`pad-${wi}-${di}`} className="heat-cell pad" aria-hidden="true" />
-                    )
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {!activityUnavailable && (
-            <>
-              <div className="heat-legend">
-                <span>Less</span>
-                {[0, 1, 2, 3, 4].map((l) => (
-                  <span key={l} className={'heat-cell small lv' + l} />
-                ))}
-                <span>More</span>
-              </div>
-
-              <div className="stats-row">
-                <div className="stat-chip">
-                  <span className="stat-value">{myTotal}</span>
-                  <span className="stat-label">your messages</span>
-                </div>
-                <div className="stat-chip">
-                  <span className="stat-value">{streak}d</span>
-                  <span className="stat-label">{streak > 0 ? 'streak' : 'no streak yet'}</span>
-                </div>
-                <div className="stat-chip">
-                  <span className="stat-value">{roomTotal}</span>
-                  <span className="stat-label">room total</span>
-                </div>
-                {best && (
-                  <div className="stat-chip">
-                    <span className="stat-value">{best[1]}</span>
-                    <span className="stat-label">best day</span>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </>
-      )}
-    </motion.aside>
+      </div>
+      <p id="pw-grid-help" className="sr-only">Use arrow keys to explore daily counts. Dates are in UTC.</p>
+      <div className="pw-chart-caption">
+        <span>{shortDate.format(day.date)} UTC · {messageCount(day.count)}</span>
+        <span className="pw-legend" aria-hidden="true">
+          Less {[0, 1, 2, 3, 4].map(level => <i key={level} data-level={level} />)} More
+        </span>
+      </div>
+    </section>
   );
 }
 
-function level(count) {
-  if (!count) return 0;
-  if (count >= 10) return 4;
-  if (count >= 6) return 3;
-  if (count >= 3) return 2;
-  return 1;
-}
+function Highlights({ me, messages, catchUpData, lastSeenAt, onJump }) {
+  const recent = (catchUpData?.messages || messages).filter(m => m.username !== 'system');
+  const anchor = lastSeenAt && new Date(lastSeenAt).getTime();
+  const missed = anchor ? recent.filter(m => new Date(m.createdAt).getTime() > anchor) : recent.slice(-25);
+  const count = anchor ? catchUpData?.totalCount ?? missed.length : missed.length;
+  const people = anchor ? catchUpData?.peopleCount ?? new Set(missed.map(m => m.username)).size : null;
+  const loaded = new Set(messages.map(m => m.id));
 
-// 12 weeks ending today, columns = weeks, rows = weekdays.
-function buildWeeks(days) {
-  const today = new Date();
-  const end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
-  const start = new Date(end);
-  start.setUTCDate(start.getUTCDate() - start.getUTCDay() - 77);
-
-  const cells = [];
-  for (let i = 0; i < 84; i += 1) {
-    const d = new Date(start);
-    d.setUTCDate(start.getUTCDate() + i);
-    if (d > end) {
-      cells.push(null);
-      continue;
-    }
-    const key = d.toISOString().slice(0, 10);
-    cells.push({ key, count: days[key] || 0 });
+  // One preview per person so a run of messages from one writer cannot
+  // crowd other participants out of the recap.
+  const highlights = new Map();
+  for (let i = missed.length - 1; i >= 0 && highlights.size < 4; i--) {
+    const message = missed[i];
+    if (!highlights.has(message.username)) highlights.set(message.username, message);
   }
 
-  const weeks = [];
-  for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
-  return weeks;
+  if (!count && !catchUpData?.partial) {
+    return (
+      <p className="pw-caught-up" role="status">
+        <CheckCircleIcon size={18} />
+        {anchor ? 'You’re all caught up.' : 'No messages yet.'}
+      </p>
+    );
+  }
+  if (!count) return null;
+
+  return (
+    <section aria-label="Recent messages">
+      <p className="pw-summary" role="status">
+        {!anchor || catchUpData?.partial
+          ? 'Highlights from the latest ' + messageCount(missed.length)
+          : `${messageCount(count)} from ${people} ${people === 1 ? 'person' : 'people'} since your last visit`}
+      </p>
+      {[...highlights.values()].map(message => {
+        const canJump = loaded.has(message.id);
+        return (
+          <button
+            key={message.id}
+            className="pw-highlight"
+            type="button"
+            disabled={!canJump}
+            onClick={() => onJump(message.id)}
+          >
+            <Avatar name={message.username} size={30} own={message.username === me} />
+            <span className="pw-preview">
+              <strong>{message.username}</strong>
+              <span>{message.text}</span>
+              {!canJump && <small>Outside the current message history</small>}
+            </span>
+            {canJump && <><span className="sr-only">Jump to message</span><ArrowRightIcon size={16} /></>}
+          </button>
+        );
+      })}
+    </section>
+  );
 }
 
-// Consecutive active days ending today (or yesterday, if today is still quiet).
-function streakFrom(mineDays) {
-  let streak = 0;
-  const now = new Date();
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const keyOf = (dt) => dt.toISOString().slice(0, 10);
-  if (!mineDays[keyOf(d)]) d.setUTCDate(d.getUTCDate() - 1);
-  while (mineDays[keyOf(d)]) {
-    streak += 1;
-    d.setUTCDate(d.getUTCDate() - 1);
-  }
-  return streak;
+export default function CatchUpPanel({
+  me, room, messages, catchUpData, lastSeenAt, activity, activityUnavailable, loading, onClose, onJump, onRetry
+}) {
+  const missingActivity = activityUnavailable || !activity || activity.partial;
+  return (
+    <Dialog label="Catch me up" className="pw-catchup" onClose={onClose}>
+      <PanelHeader title="Catch me up" room={room} onClose={onClose} />
+      <div className="pw-body">
+        {loading ? (
+          <p role="status" className="pw-notice">Gathering recent messages and activity…</p>
+        ) : (
+          <>
+            <Highlights me={me} messages={messages} catchUpData={catchUpData}
+              lastSeenAt={lastSeenAt} onJump={onJump} />
+            {catchUpData?.partial && (
+              <p className="pw-notice" role="status">The full recap is unavailable. Only recent messages are included.</p>
+            )}
+            {missingActivity
+              ? <p className="pw-notice" role="status">Daily activity is unavailable.</p>
+              : <Activity activity={activity} />}
+            {onRetry && (missingActivity || catchUpData?.partial) && (
+              <button type="button" className="btn" onClick={onRetry}>Try again</button>
+            )}
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
 }

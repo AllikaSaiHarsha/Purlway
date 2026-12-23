@@ -1,153 +1,129 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
-import { SearchIcon } from '@primer/octicons-react';
-import useModalFocus from '../hooks/useModalFocus.js';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SearchIcon, XIcon } from '@primer/octicons-react';
+import Dialog from './Dialog.jsx';
 
-// App command palette. Opened with Ctrl/Cmd+K from App.
-// `actions`: static items. `queryActions(q)`: extra items derived from the query
-// (used for "Join room #<querystring>").
+// Keep groups and keyboard order in one list. Matching rooms outrank actions
+// when typing a room name, and suggestions never displace an existing match.
+function getResults(actions, queryActions, raw) {
+  const query = raw.trim().toLowerCase();
+  const groups = new Map();
+  for (const action of actions) {
+    const text = `${action.label} ${action.keywords || ''}`.toLowerCase();
+    if (!text.includes(query)) continue;
+    const group = action.section || 'Actions';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(action);
+  }
+
+  const rooms = groups.get('Rooms');
+  if (rooms && query) {
+    const prefix = '#' + query.replace(/^#/, '');
+    const rank = (item) => {
+      const label = item.label.toLowerCase();
+      if (label.endsWith(prefix)) return 0;
+      return label.includes(prefix) ? 1 : 2;
+    };
+    rooms.sort((a, b) => rank(a) - rank(b));
+    if (rank(rooms[0]) < 2) {
+      groups.delete('Rooms');
+      return flatten([['Rooms', rooms], ...groups], queryActions?.(raw.trim()));
+    }
+  }
+  return flatten([...groups], query ? queryActions?.(raw.trim()) : []);
+}
+
+function flatten(groups, suggestions = []) {
+  if (suggestions.length) groups.push(['Suggestions', suggestions]);
+  return groups.flatMap(([name, items]) =>
+    items.map((item, index) => ({ item, heading: index === 0 ? name : '' }))
+  );
+}
+
 export default function CommandPalette({ actions = [], queryActions, onClose }) {
   const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
+  const [selectedId, setSelectedId] = useState(null);
   const inputRef = useRef(null);
-  const dialogRef = useRef(null);
+  const selectedRef = useRef(null);
+  const id = useId();
+  const results = useMemo(() => getResults(actions, queryActions, query), [actions, queryActions, query]);
+  const active = Math.max(0, results.findIndex(({ item }) => item.id === selectedId));
+  const selected = results[active]?.item;
 
-  useModalFocus(dialogRef, inputRef);
-
-  const items = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const statics = q
-      ? actions.filter((a) => `${a.label} ${a.keywords || ''}`.toLowerCase().includes(q))
-      : actions;
-    const extra = q && queryActions ? queryActions(query.trim()) : [];
-    return [...extra, ...statics];
-  }, [actions, query, queryActions]);
-
-  useEffect(() => {
-    setActive(0);
-  }, [query]);
-
-  const safeActive = items.length ? Math.min(active, items.length - 1) : 0;
+  useLayoutEffect(() => {
+    selectedRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [active, selected?.id]);
 
   const run = (item) => {
     if (!item) return;
     onClose();
-    // let the palette unmount before the action switches stages
-    setTimeout(() => item.run?.(), 0);
+    item.run();
   };
 
-  const onKeyDown = (e) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActive((safeActive + 1) % Math.max(items.length, 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActive((safeActive - 1 + Math.max(items.length, 1)) % Math.max(items.length, 1));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      run(items[safeActive]);
+  const navigate = (event) => {
+    if (event.nativeEvent.isComposing || !results.length) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      run(selected);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setSelectedId(results[(active + step + results.length) % results.length].item.id);
     }
   };
-
-  // Group by section while keeping one flat keyboard index.
-  const groups = [];
-  let flat = -1;
-  for (const item of items) {
-    const section = item.section || 'Actions';
-    let g = groups.find((x) => x.section === section);
-    if (!g) {
-      g = { section, items: [] };
-      groups.push(g);
-    }
-    g.items.push(item);
-  }
 
   return (
-    <motion.div
-      className="palette-overlay"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.12 }}
-      onClick={onClose}
-    >
-      <motion.div
-        ref={dialogRef}
-        className="palette"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        tabIndex={-1}
-        initial={{ opacity: 0, y: -8, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: -6, scale: 0.98 }}
-        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            onClose();
-          }
-        }}
-      >
-        <div className="palette-input-row">
-          <SearchIcon size={16} className="palette-search" />
-          <input
-            ref={inputRef}
-            className="palette-input"
-            placeholder="Search rooms and commands..."
-            aria-label="Search commands"
-            spellCheck="false"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
-          />
-          <span className="palette-kbd">esc</span>
-        </div>
-
-        <div className="palette-list">
-          {items.length === 0 && <div className="palette-empty">No matching commands</div>}
-          {groups.map((g) => (
-            <div key={g.section}>
-              <div className="palette-section">{g.section}</div>
-              {g.items.map((item) => {
-                flat += 1;
-                const idx = flat;
-                const isActive = idx === safeActive;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={isActive ? 'palette-item active' : 'palette-item'}
-                    onMouseEnter={() => setActive(idx)}
-                    onClick={() => run(item)}
-                  >
-                    {item.icon && <span className="palette-icon">{item.icon}</span>}
-                    <span className="palette-label">{item.label}</span>
-                    {isActive ? (
-                      <span className="palette-hint">↵</span>
-                    ) : item.hint ? (
-                      <span className="palette-hint">{item.hint}</span>
-                    ) : null}
-                  </button>
-                );
-              })}
+    <Dialog label="Command palette" className="pw-palette" initialFocusRef={inputRef} onClose={onClose}>
+      <div className="pw-palette-search">
+        <SearchIcon size={20} />
+        <input
+          ref={inputRef}
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls={id}
+          aria-activedescendant={selected ? `${id}-${active}` : undefined}
+          aria-label="Search commands"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="Find a room or command…"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setSelectedId(null);
+          }}
+          onKeyDown={navigate}
+        />
+        <button className="icon-btn" type="button" aria-label="Close" onClick={onClose}>
+          <XIcon size={18} />
+        </button>
+      </div>
+      <div id={id} role="listbox" aria-label="Results" className="pw-options">
+        {results.map(({ item, heading }, index) => (
+          <div key={item.id} role="presentation">
+            {heading && <div className="pw-label" aria-hidden="true">{heading}</div>}
+            <div
+              id={`${id}-${index}`}
+              role="option"
+              aria-selected={active === index}
+              ref={active === index ? selectedRef : null}
+              className="pw-option"
+              onMouseMove={() => setSelectedId(item.id)}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => run(item)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {active === index ? <kbd aria-hidden="true">↵</kbd> : item.hint && <kbd>{item.hint}</kbd>}
             </div>
-          ))}
-        </div>
-
-        <div className="palette-footer">
-          <span>
-            <span className="palette-kbd">↑↓</span> navigate
-          </span>
-          <span>
-            <span className="palette-kbd">↵</span> select
-          </span>
-          <span>
-            <span className="palette-kbd">esc</span> close
-          </span>
-        </div>
-      </motion.div>
-    </motion.div>
+          </div>
+        ))}
+      </div>
+      {!results.length && <p className="pw-notice" role="status">No matching rooms or commands.</p>}
+      <footer className="pw-palette-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+        <span><kbd>Enter</kbd> Select</span>
+        <span><kbd>Esc</kbd> Close</span>
+      </footer>
+    </Dialog>
   );
 }
