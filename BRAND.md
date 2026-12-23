@@ -48,9 +48,18 @@ Use action labels that explain what will happen. **Back to rooms** keeps members
 
 ## Studio layout and motion
 
+The [Studio tour](docs/studio.md) shows the desktop conversation, room directory and phone views with sample data. Use these screens to compare spacing, legibility and how much context remains visible when a panel opens.
+
 Keep conversations centered in the available space. Show pinned rooms first in the collapsible sidebar. Above 1040 pixels, Catch up can stay beside the conversation. At narrower widths it opens over chat. At 760 pixels and below, the back arrow opens a full-width room list and keeps the conversation connected.
 
 Use short transitions for actions and slightly longer ones for movement between views. Ease new messages into place once. Keep previously loaded history still. The paper plane moves once on entry. Respect reduced motion for panels, scrolling and artwork.
+
+| Interaction | Timing | What to check |
+| --- | --- | --- |
+| New message | 220 ms | A new row fades in and rises 5 px. Reading older messages keeps the scroll position. |
+| Sidebar and desktop Catch up | 320 ms | The conversation resizes as the panel moves. Long drafts reflow inside the composer. |
+| Desktop dialogs | 220 ms | The backdrop fades in and keyboard focus moves into the dialog. |
+| Sign-in artwork | 1.25 s | The plane glides into place once. The form is usable during the animation. |
 
 ## Interaction
 
