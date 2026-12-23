@@ -13,7 +13,7 @@ checkAuthConfig();
 // process (that would drop every connected user at once). Use a supervisor
 // in production so real crashes still get restarted.
 process.on('unhandledRejection', (reason) => {
-  console.error('[process] unhandled rejection:', reason?.stack || reason);
+  console.error('[process] unhandled rejection:', reason instanceof Error ? reason.stack : reason);
 });
 process.on('uncaughtException', (err) => {
   console.error('[process] uncaught exception:', err?.stack || err);

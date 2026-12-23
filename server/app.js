@@ -3,8 +3,10 @@ import http from 'http';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { Server } from 'socket.io';
-import { setupSocket, loadHistory, loadCatchUp, evictFromRoom } from './socket.js';
+import { setupSocket } from './socket.js';
+import { loadHistory, loadCatchUp } from './messages.js';
 import { getActivity } from './stats.js';
+import { isDbConfigured, isDbReady } from './db.js';
 import { registerUser, loginUser, verifyToken, requireAuth, userExists } from './auth.js';
 import {
   listRoomsFor,
@@ -42,6 +44,7 @@ export function createApp() {
   const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
 
   const app = express();
+  app.disable('x-powered-by');
 
   // Behind a deployment proxy (Cloudflare, Render, Fly.io, nginx, …) the rate
   // limiters must key on the client IP in X-Forwarded-For — but only when
@@ -53,18 +56,18 @@ export function createApp() {
     app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
   }
 
-  app.use(cors({ origin: CLIENT_URL }));
-  app.use(express.json());
-
   // Security headers for API responses: the SPA's own CSP/frame policy is set
   // at its serving layer (see client/vite.config.js); these bound the API.
   app.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
     next();
   });
+  app.use(cors({ origin: CLIENT_URL }));
+  app.use(express.json());
 
   // Brute-force guard for every password-checking endpoint (login, register,
   // room join). Only failed attempts consume the budget, so normal use never
@@ -89,15 +92,18 @@ export function createApp() {
     message: { error: 'Too many requests — slow down a little.' }
   });
 
-  // Messages persist to MongoDB when connected; the in-memory store doubles
-  // as a hot cache and as the no-database fallback (see socket.js).
-
   app.get('/', (req, res) => {
     res.json({ status: 'ok', message: 'Purlway server running' });
   });
 
-  app.get('/api/messages/:room', requireAuth, asyncRoute(async (req, res) => {
-    const room = normalizeRoomName(req.params.room) || 'general';
+  app.get('/ready', (req, res) => {
+    const ready = !isDbConfigured() || isDbReady();
+    res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
+  });
+
+  app.get('/api/messages/:room', apiLimiter, requireAuth, asyncRoute(async (req, res) => {
+    const room = normalizeRoomName(req.params.room);
+    if (!room) return res.status(400).json({ error: 'invalid room' });
     const rawSince = req.query.since;
     if (rawSince !== undefined && typeof rawSince !== 'string') {
       return res.status(400).json({ error: 'invalid since timestamp' });
@@ -127,7 +133,8 @@ export function createApp() {
     // Canonicalize once: the same value authorizes the caller and drives the
     // aggregation, so a raw selector can never disagree with the membership
     // check (the old split could authorize #general but query "GENeral").
-    const room = normalizeRoomName(rawRoom) || 'general';
+    const room = rawRoom === undefined ? 'general' : normalizeRoomName(rawRoom);
+    if (!room) return res.status(400).json({ error: 'invalid room' });
     if (!(await isMember(room, req.user.username))) {
       return res.json({ room, windowDays: 84, days: {}, mineDays: {} });
     }
@@ -139,21 +146,13 @@ export function createApp() {
   }));
 
   app.post('/api/auth/register', passwordLimiter, asyncRoute(async (req, res) => {
-    try {
-      const { username, password } = req.body || {};
-      res.status(201).json(await registerUser(username, password));
-    } catch (e) {
-      res.status(e.status || 500).json({ error: e.message || 'register failed' });
-    }
+    const { username, password } = req.body || {};
+    res.status(201).json(await registerUser(username, password));
   }));
 
   app.post('/api/auth/login', passwordLimiter, asyncRoute(async (req, res) => {
-    try {
-      const { username, password } = req.body || {};
-      res.json(await loginUser(username, password));
-    } catch (e) {
-      res.status(e.status || 500).json({ error: e.message || 'login failed' });
-    }
+    const { username, password } = req.body || {};
+    res.json(await loginUser(username, password));
   }));
 
   app.get('/api/me', requireAuth, (req, res) => {
@@ -234,13 +233,12 @@ export function createApp() {
     if (!(await isAdmin(name, req.user.username))) {
       return res.status(403).json({ error: 'only the room admin can manage members' });
     }
-    const { createdBy } = await roomMembers(name);
-    if (target === createdBy) {
+    if (target === req.user.username) {
       return res.status(400).json({ error: 'the room admin cannot be removed' });
     }
     await removeMember(name, target);
     // If they're sitting in the room right now, pull them out immediately.
-    evictFromRoom(io, name, target);
+    evictFromRoom(name, target);
     res.json(await memberPayload(name));
   }));
 
@@ -259,7 +257,7 @@ export function createApp() {
       return res.status(400).json({ error: `You're the admin of #${name} — admins can't leave their own room.` });
     }
     await removeMember(name, username);
-    evictFromRoom(io, name, username, 'left');
+    evictFromRoom(name, username, 'left');
     res.json({ room: name, rooms: await listRoomsFor(username) });
   }));
 
@@ -270,8 +268,17 @@ export function createApp() {
     if (err?.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'invalid JSON body' });
     }
-    console.error('[api]', req.method, req.originalUrl, '-', err?.stack || err);
-    res.status(err?.status || 500).json({ error: err?.status ? err.message : 'internal server error' });
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'request too large' });
+    }
+    if (err?.status >= 400 && err.status < 500) {
+      return res.status(err.status).json({ error: err.type ? 'invalid request' : err.message });
+    }
+    if (err?.status === 503 || err?.name?.startsWith('Mongo')) {
+      return res.status(503).json({ error: 'Storage is temporarily unavailable. Please try again.' });
+    }
+    console.error('[api]', req.method, req.route?.path, err?.name);
+    res.status(500).json({ error: 'internal server error' });
   });
 
   const server = http.createServer(app);
@@ -286,13 +293,14 @@ export function createApp() {
     try {
       const payload = verifyToken(token);
       socket.data.username = payload.username; // authoritative identity
+      socket.data.expiresAt = payload.exp * 1000;
       next();
     } catch {
       next(new Error('unauthorized: invalid token'));
     }
   });
 
-  setupSocket(io);
+  const evictFromRoom = setupSocket(io);
 
   return { app, server, io };
 }

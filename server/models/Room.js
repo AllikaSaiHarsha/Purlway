@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-// One chat room. `name` is unique and normalized (lowercase, dashes only).
+// Room names are unique and use lowercase letters, digits, dashes and underscores.
 // `members` is who is allowed inside: rooms are private to their members.
 // `passwordHash` gates the FIRST join only — once you're in `members` the
 // password is never asked again. Legacy rooms (created before this model
@@ -12,5 +12,8 @@ const roomSchema = new mongoose.Schema({
   members: { type: [String], default: [] },
   createdAt: { type: Date, default: Date.now }
 });
+
+// List only the rooms belonging to a specific account.
+roomSchema.index({ members: 1, name: 1 });
 
 export const Room = mongoose.model('Room', roomSchema);

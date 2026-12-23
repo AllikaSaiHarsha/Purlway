@@ -1,9 +1,9 @@
 // Activity stats for the "Catch me up" panel's 12-week heatmap.
 // Returns per-day message counts for the room and for one user,
 // over a rolling 12-week window. Mongo when connected, else memory.
-import { isDbConfigured, isDbReady } from './db.js';
+import { useMongo } from './db.js';
 import { Message } from './models/Message.js';
-import { activityStore, historyEvictedRooms, messageStore } from './socket.js';
+import { activityStore, historyEvictedRooms, messageStore } from './messages.js';
 import { normalizeRoomName } from './rooms.js';
 
 const WINDOW_DAYS = 84;
@@ -16,16 +16,21 @@ function dayKey(value) {
 
 export async function getActivity(room, username) {
   const cleanRoom = normalizeRoomName(room) || 'general';
-  const since = new Date(Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  const since = new Date();
+  const today = dayKey(since);
+  since.setUTCHours(0, 0, 0, 0);
+  const tomorrow = new Date(since.getTime() + 86400000);
+  since.setUTCDate(since.getUTCDate() - WINDOW_DAYS + 1);
+  const mongo = useMongo();
 
   const days = {}; // room-wide counts per day
   const mineDays = {}; // this user's counts per day
 
-  if (isDbReady()) {
+  if (mongo) {
     // Counted in MongoDB (uses the {room, createdAt} index) so the whole
     // window isn't shipped to the app just to be reduced here.
     const groups = await Message.aggregate([
-      { $match: { room: cleanRoom, createdAt: { $gte: since } } },
+      { $match: { room: cleanRoom, createdAt: { $gte: since, $lt: tomorrow } } },
       {
         $group: {
           _id: {
@@ -45,7 +50,7 @@ export async function getActivity(room, username) {
     if (counters) {
       const sinceKey = since.toISOString().slice(0, 10);
       for (const [key, byUser] of counters) {
-        if (key < sinceKey) continue;
+        if (key < sinceKey || key > today) continue;
         const total = [...byUser.values()].reduce((sum, count) => sum + count, 0);
         if (total) days[key] = total;
         const mine = byUser.get(username) || 0;
@@ -56,7 +61,7 @@ export async function getActivity(room, username) {
       for (const m of messageStore.get(cleanRoom) || []) {
         if (new Date(m.createdAt).getTime() < sinceMs) continue;
         const key = dayKey(m.createdAt);
-        if (!key) continue;
+        if (!key || key > today) continue;
         days[key] = (days[key] || 0) + 1;
         if (m.username === username) mineDays[key] = (mineDays[key] || 0) + 1;
       }
@@ -65,10 +70,10 @@ export async function getActivity(room, username) {
 
   return {
     room: cleanRoom,
+    today,
     windowDays: WINDOW_DAYS,
     days,
     mineDays,
-    partial: isDbConfigured() && !isDbReady()
-      || (!isDbReady() && historyEvictedRooms.has(cleanRoom) && !activityStore.has(cleanRoom))
+    partial: !mongo && historyEvictedRooms.has(cleanRoom) && !activityStore.has(cleanRoom)
   };
 }
