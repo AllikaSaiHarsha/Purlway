@@ -1,43 +1,45 @@
 # Purlway brand guide
 
-![Purlway woven conversation mark](client/public/purlway-mark.svg)
+<p>
+  <img src="client/public/purlway-mark.svg" width="64" alt="Copper Purlway mark" />
+</p>
 
-## Position
+**Team chat, in flow.**
 
-Purlway is a calm, lightweight home for team conversations. The name pairs the
-purl stitch, a basic knitting pattern, with the idea of a path that connects
-people. The promise is simple: keep conversations moving without adding noise.
-
-**Tagline:** Team chat, in flow.
+Purlway gives teams a place to talk, return to a project and catch up. Its name pairs the purl stitch with a path between people.
 
 ## Identity
 
-The mark brings two conversation loops together with a continuous thread and a
-small check-shaped crossing. Use it in the rounded copper badge in the app
-header and sign-in screen, or as the standalone favicon. Keep the mark at its
-intrinsic proportions and leave clear space around it equal to the width of
-one thread stroke. Use the wordmark in title case: **Purlway**.
+The [mark](client/public/purlway-mark.svg) weaves two conversation loops around a small check-shaped crossing. Keep the mark square and allow at least one stroke of clear space around it. Use **Purlway** in title case.
+
+The [dusk illustration](client/public/dusk.svg) pairs a paper plane with a winding river. Use the full scene on sign-in and a cropped version above the room directory. Keep the scene decorative and leave conversation backgrounds clear for reading.
 
 ## Color
 
-| Role | Color | Use |
+| Role | Value | Use |
 | --- | --- | --- |
-| Deep ink | `#17191e` | App canvas and browser theme |
-| Raised ink | `#24262d` | Panels, navigation, dialogs |
-| Linen | `#f0ece7` | Main text on dark surfaces |
-| Muted linen | `#b8b0aa` | Supporting text and hints |
-| Copper | `#e7a176` | Primary actions, focus, selection, and the mark |
-| Copper light | `#f2b88f` | Hover and active emphasis |
-| Soft green | `#93c5a9` | Presence and success states |
-| Linen link | `#ffc49c` | Links on dark surfaces |
+| Deep ink | `#17191e` | Main canvas and browser theme |
+| Surface | `#1e2027` | Sidebar, forms and dialogs |
+| Raised surface | `#272a32` | Secondary controls and hover states |
+| Linen | `#f5f1ec` | Primary text |
+| Muted linen | `#b9b6b5` | Supporting text and timestamps |
+| Copper | `#e7a176` | Mark, primary actions, pins and selection |
+| Warm copper | `#f6bb94` | Links and keyboard focus |
+| Dark ink | `#211b19` | Text and icons on copper |
+| Soft green | `#93c5a9` | Presence and success |
+| Rose | `#ffaaa7` | Errors and destructive actions |
 
-Keep semantic warning and error colors separate from the brand palette. Always
-retain the visible keyboard focus ring and check text contrast when adding a
-new color pairing.
+Use the shared variables in [index.css](client/src/index.css). Keep layout rules with their view in [workspace.css](client/src/workspace.css), [conversation.css](client/src/conversation.css) or [panels.css](client/src/panels.css).
 
 ## Type and voice
 
-Use the existing system sans-serif stack for interface text and the monospace
-stack for code. Keep headings compact and readable. Write in a clear, warm, and
-steady voice. Prefer short action labels and plain explanations; avoid urgency
-unless the situation truly requires it.
+Use the system sans-serif for the interface, Georgia italic for the second line of the sign-in tagline, and a monospace face for code. Let long names and messages wrap. Preserve the original case of usernames.
+
+Use action labels that explain what will happen. **Back to rooms** keeps membership. **Leave room** removes it after confirmation. Explain whether a failed message can be retried or its delivery is uncertain.
+
+## Interaction
+
+- Keep keyboard focus visible. Dialogs contain focus and return it to the opener when possible.
+- Pair colors with labels or icons. Pin and reaction buttons expose their selected state.
+- Let users who prefer reduced motion skip transitions.
+- Below 761 pixels, keep room switching in a horizontal strip and make message actions available without hovering.
