@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { PersonAddIcon } from '@primer/octicons-react';
+import { PersonAddIcon, SearchIcon } from '@primer/octicons-react';
 import Avatar from './Avatar.jsx';
 import Dialog, { ConfirmDialog, PanelHeader } from './Dialog.jsx';
 import { getToken, fetchMembers, addMember, removeMember } from '../lib/auth.js';
@@ -45,7 +45,7 @@ export default function MembersPanel({ me, room, onlineUsers, onClose }) {
       setFilter('');
       setNotice(username + ' added to the room.');
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Could not add this member. Please try again.');
     } finally {
       setBusy(false);
       addRef.current?.focus();
@@ -74,7 +74,7 @@ export default function MembersPanel({ me, room, onlineUsers, onClose }) {
       <Dialog label={title + ' in #' + room} className="pw-members" onClose={onClose}>
         <PanelHeader title={title} room={room} onClose={onClose} />
         <div className="pw-body">
-          {!ready && !error && <p role="status" className="pw-notice">Loading members…</p>}
+          {!ready && !error && <p role="status" className="pw-notice"><span className="spinner" aria-hidden="true" /> Loading members…</p>}
           {admin && (
             <form className="pw-add" onSubmit={submitAdd}>
               <label htmlFor="pw-member-name">Add a member</label>
@@ -93,7 +93,7 @@ export default function MembersPanel({ me, room, onlineUsers, onClose }) {
                   required
                 />
                 <button type="submit" className="btn primary" disabled={busy || !name.trim()}>
-                  <PersonAddIcon size={16} />
+                  {busy ? <span className="spinner" aria-hidden="true" /> : <PersonAddIcon size={16} />}
                   {busy ? 'Adding…' : 'Add'}
                 </button>
               </div>
@@ -113,20 +113,24 @@ export default function MembersPanel({ me, room, onlineUsers, onClose }) {
                 {members.filter(m => online.has(m.username)).length} online
               </h3>
               {(members.length > 8 || filter) && (
-                <input
-                  type="search"
-                  value={filter}
-                  onChange={event => setFilter(event.target.value)}
-                  aria-label="Filter members"
-                  placeholder="Filter members"
-                  className="pw-filter"
-                />
+                <div className="pw-filter">
+                  <SearchIcon size={16} />
+                  <input
+                    type="search"
+                    value={filter}
+                    onChange={event => setFilter(event.target.value)}
+                    aria-label="Filter members"
+                    placeholder="Filter members"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
               )}
               <ul className="pw-roster">
                 {visible.map(({ username, admin: owner }) => (
                   <li key={username}>
                     <span className="pw-member-avatar">
-                      <Avatar name={username} size={34} own={username === me} />
+                      <Avatar name={username} size={34} />
                       {online.has(username) && <span className="pw-online"><span className="sr-only">Online</span></span>}
                     </span>
                     <span className="pw-member-name">

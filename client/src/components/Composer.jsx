@@ -1,7 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { BoldIcon, CodeIcon, ItalicIcon, PaperAirplaneIcon, QuoteIcon } from '@primer/octicons-react';
+import { BoldIcon, CodeIcon, ItalicIcon, PaperAirplaneIcon, QuoteIcon, SmileyIcon, XIcon } from '@primer/octicons-react';
+import Dialog from './Dialog.jsx';
 
 const LIMIT = 1000;
+const EMPTY = { text: '', reply: null };
+const REACTIONS = ['👍', '👎', '😄', '🎉', '😕', '❤️', '🚀', '👀'];
+const EMOJI = [...REACTIONS, '😊', '😂', '🤔', '🙌', '💯', '✨', '🔥', '✅'];
 const tools = [
   { name: 'Bold', Icon: BoldIcon, mark: '**' },
   { name: 'Italic', Icon: ItalicIcon, mark: '_' },
@@ -9,52 +13,105 @@ const tools = [
   { name: 'Quote', Icon: QuoteIcon, mark: '> ' }
 ];
 
-// The parent holds a per-session draft map so changing rooms never loses text.
-function Composer({ room, drafts, online, onSend, onTyping }, ref) {
+function fitText(field) {
+  field.style.height = 'auto';
+  field.style.height = field.scrollHeight + 'px';
+}
+
+// The reaction subset matches the server's allowlist. Inserting emoji is plain text.
+export function EmojiPicker({ message, me, onPick, onClose }) {
+  const heading = message ? 'React to ' + message.username : 'Insert emoji';
+  const first = useRef(null);
+  return (
+    <Dialog label={heading} className="message-dialog" onClose={onClose} initialFocusRef={first}>
+      <header>
+        <h2>{heading}</h2>
+        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><XIcon size={18} /></button>
+      </header>
+      <div className="emoji-grid">
+        {(message ? REACTIONS : EMOJI).map((emoji, index) => (
+          <button key={emoji} type="button" ref={index === 0 ? first : null}
+            aria-label={(message ? 'React ' : 'Insert ') + emoji}
+            aria-pressed={message ? !!message.reactions?.some(r => r.emoji === emoji && r.users.includes(me)) : undefined}
+            onClick={() => onPick(emoji)}>
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
+
+function Composer({ room, drafts, online, onSend, onTyping, onDraftChange }, ref) {
   const input = useRef(null);
   const selection = useRef(null);
-  const [value, setValue] = useState(() => drafts.current.get(room) || '');
-  const [error, setError] = useState('');
-  const [sending, setSending] = useState(false);
-  const mounted = useRef(false);
+  const [draft, setDraft] = useState(() => drafts.current.get(room) || EMPTY);
+  const [picker, setPicker] = useState(false);
+  const { text: value, reply, pending, error } = draft;
+  const sending = !!pending;
 
+  // Returning to a room during delivery should still wait for that same send.
   useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+    if (!pending) return;
+    let active = true;
+    pending.then(() => {
+      if (active) setDraft(drafts.current.get(room) || EMPTY);
+    });
+    return () => { active = false; };
+  }, [pending, drafts, room]);
 
   useLayoutEffect(() => {
     const field = input.current;
-    field.style.height = 'auto';
-    field.style.height = field.scrollHeight + 'px';
+    fitText(field);
     if (selection.current) {
       field.focus();
       field.setSelectionRange(...selection.current);
       selection.current = null;
     }
-  }, [value]);
+  }, [draft]);
 
-  const edit = (text, range) => {
+  // Opening Catch up can reflow a long draft without editing the text.
+  useLayoutEffect(() => {
+    const field = input.current;
+    let width = field.offsetWidth;
+    let frame;
+    const resize = new ResizeObserver(() => {
+      if (field.offsetWidth === width) return;
+      width = field.offsetWidth;
+      // Apply size changes after the observer finishes this layout pass.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => fitText(field));
+    });
+    resize.observe(field);
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+    };
+  }, []);
+
+  const edit = (text, range, quote = reply) => {
     if (sending) return;
-    if (text) drafts.current.set(room, text);
+    const next = { text, reply: quote };
+    const hadDraft = drafts.current.has(room);
+    const hasDraft = !!(text || quote);
+    if (hasDraft) drafts.current.set(room, next);
     else drafts.current.delete(room);
+    if (hasDraft !== hadDraft) onDraftChange?.(room, hasDraft);
     if (range) selection.current = range;
-    setValue(text);
-    setError('');
-    onTyping(!!text.trim());
+    setDraft(next);
+    if (text !== value) onTyping(!!text.trim());
   };
 
   useImperativeHandle(ref, () => ({
     focus: () => input.current.focus(),
     quote: message => {
       if (sending) {
-        setError('Finish sending before quoting a message.');
+        setDraft({ ...draft, error: 'Finish sending before quoting a message.' });
         return;
       }
-      const snippet = message.text.replace(/\s+/g, ' ').trim();
-      const quote = snippet.length > 180 ? Array.from(snippet).slice(0, 180).join('') + '…' : snippet;
-      const text = '> **' + message.username + '** ' + quote + '\n\n' + value;
-      edit(text, [text.length, text.length]);
+      const snippet = Array.from(message.text.replace(/\s+/g, ' ').trim());
+      const text = snippet.slice(0, 180).join('') + (snippet.length > 180 ? '…' : '');
+      edit(value, [value.length, value.length], { username: message.username, text });
     }
   }));
 
@@ -71,24 +128,35 @@ function Composer({ room, drafts, online, onSend, onTyping }, ref) {
       [position, position + content.length]);
   };
 
-  const tooLong = value.length > LIMIT;
-  const disabled = !online || sending || !value.trim() || tooLong;
-  const send = async () => {
+  const insertEmoji = emoji => {
+    const { selectionStart: start, selectionEnd: end } = input.current;
+    const cursor = start + emoji.length;
+    setPicker(false);
+    edit(value.slice(0, start) + emoji + value.slice(end), [cursor, cursor]);
+  };
+
+  const prefix = reply ? '> **' + reply.username + '** ' + reply.text + '\n\n' : '';
+  const text = value.trim();
+  const outgoing = prefix + text;
+  const count = outgoing.length;
+  const tooLong = count > LIMIT;
+  const disabled = !online || sending || !text || tooLong;
+  const send = () => {
     if (disabled) return;
-    setError('');
-    setSending(true);
     onTyping(false);
-    try {
-      await onSend(value.trim());
-      if (drafts.current.get(room) === value) drafts.current.delete(room);
-      if (!mounted.current) return;
-      setValue('');
-      if (!document.querySelector('dialog[open]')) input.current?.focus();
-    } catch (err) {
-      if (mounted.current) setError(err.message);
-    } finally {
-      if (mounted.current) setSending(false);
-    }
+    input.current.focus();
+    // Commit the result to the original room even if this component unmounts.
+    const inFlight = { text: value, reply };
+    inFlight.pending = onSend(outgoing).then(() => {
+      if (drafts.current.get(room) !== inFlight) return;
+      drafts.current.delete(room);
+      onDraftChange?.(room, false);
+    }, err => {
+      if (drafts.current.get(room) !== inFlight) return;
+      drafts.current.set(room, { text: value, reply, error: err.message });
+    });
+    drafts.current.set(room, inFlight);
+    setDraft(inFlight);
   };
 
   const keyDown = event => {
@@ -105,13 +173,27 @@ function Composer({ room, drafts, online, onSend, onTyping }, ref) {
   return (
     <div className="composer-wrap">
       {(error || tooLong) && (
-        <p className="alert" role="alert">
-          {tooLong ? 'Remove ' + (value.length - LIMIT) + ' characters to send this message.' : error}
+        <p className="alert" id="composer-error" role="alert">
+          {tooLong ? 'Remove ' + (count - LIMIT) + (count === LIMIT + 1 ? ' character' : ' characters') +
+            ' to send' + (reply ? ' with this quote.' : '.') : error}
         </p>
       )}
       <div className="composer">
+        {reply && (
+          <div className="composer-reply">
+            <div id="composer-quote" role="status">
+              <span className="sr-only">Replying to </span>
+              <strong>{reply.username}</strong> {reply.text}
+            </div>
+            <button type="button" className="icon-btn" aria-label="Cancel reply" title="Cancel reply"
+              disabled={sending} onClick={() => edit(value, [value.length, value.length], null)}>
+              <XIcon size={16} />
+            </button>
+          </div>
+        )}
         <textarea ref={input} id="composer-input" rows={1} readOnly={sending}
-          placeholder={'Message #' + room} aria-label="Message" aria-describedby="composer-hint"
+          placeholder={'Message #' + room} aria-label="Message"
+          aria-describedby={['composer-hint', reply && 'composer-quote', (error || tooLong) && 'composer-error'].filter(Boolean).join(' ')}
           aria-invalid={tooLong} value={value} onChange={e => edit(e.target.value)}
           onKeyDown={keyDown} onBlur={() => onTyping(false)} />
         <div className="composer-tools">
@@ -123,15 +205,20 @@ function Composer({ room, drafts, online, onSend, onTyping }, ref) {
               </button>
             ))}
           </div>
-          <span id="composer-hint">Enter to send · Shift + Enter for a new line</span>
-          {value.length >= 800 && <span className="composer-count">{value.length}/{LIMIT}</span>}
-          <button type="button" className="btn primary" aria-label={sending ? 'Sending' : 'Send'}
+          <button type="button" className="icon-btn composer-emoji" aria-label="Insert emoji"
+            title="Insert emoji" aria-haspopup="dialog" disabled={sending} onClick={() => setPicker(true)}>
+            <SmileyIcon size={18} />
+          </button>
+          <span className="sr-only" id="composer-hint">Enter to send. Shift + Enter for a new line.</span>
+          {count >= 800 && <span className="composer-count">{count}/{LIMIT}</span>}
+          <button type="button" className="btn primary composer-send" aria-label={sending ? 'Sending' : 'Send'}
+            title="Send (Enter) · New line (Shift + Enter)"
             disabled={disabled} onClick={send}>
-            <span>{sending ? 'Sending…' : 'Send'}</span>
-            <PaperAirplaneIcon size={16} />
+            {sending ? <span className="spinner" /> : <PaperAirplaneIcon size={17} />}
           </button>
         </div>
       </div>
+      {picker && <EmojiPicker onPick={insertEmoji} onClose={() => setPicker(false)} />}
     </div>
   );
 }

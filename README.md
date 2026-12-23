@@ -44,15 +44,18 @@ Open [localhost:5173](http://localhost:5173), choose **Register**, then select *
 
 | Goal | How |
 | --- | --- |
-| Organize rooms | Select a star to pin a room. Pinned rooms appear first in the directory and sidebar. Larger directories include a filter. |
+| Organize rooms | Select a star to pin a room. Search the directory by name or switch between **All**, **Pinned** and **Drafts**. |
 | Invite teammates | Share a locked room’s name and password, or open **Members** as its creator to add an existing username directly. |
-| Check presence | Use **Online now** in `#general` or **Members** in a project room. Multiple tabs count as one person. |
-| Compose a message | Use the formatting toolbar for bold, italics, inline code and quotes. You can send up to 1,000 characters. |
-| Revisit a conversation | Search text and usernames in the latest 100 messages. **Catch me up** shows recent highlights and 84 days of activity in UTC. |
-| Respond to a message | Use its copy, quote or reaction buttons. Shared images show the source host and load when you choose. |
+| Check presence | Select the online count in the room header. It opens **Online now** in `#general` and **Members** in a project room. Multiple tabs count as one person. |
+| Compose a message | Use the toolbar for bold, italics, inline code, quotes and emoji. The 1,000-character limit includes any quoted reply. |
+| Revisit a conversation | Search text and usernames in the latest 100 messages. **Catch up** shows recent highlights by person and 84 days of activity in UTC. Select a highlight to jump to the message. |
+| Respond to a message | Hover, focus or open the message menu to copy, quote or react. Canceling a quote keeps the text you typed. |
+| View a shared image | Check the source host, select **Load image**, then select the preview to enlarge it. Press Esc or select the full-size image to return. |
 | Leave a room | Use the account menu or the directory and confirm. Creators stay in their own rooms, and everyone stays in `#general`. |
 
-Switching rooms keeps drafts in the current tab. Reloading, signing out or losing room access discards them. Pinned rooms and read positions are saved per account in browser storage when available. If delivery is unconfirmed, check the room before resending.
+The Studio layout keeps **Catch up** beside chat on wide screens. On smaller screens it opens over the conversation. On phones, tap the back arrow to switch rooms or **Back to chat** to resume. The interface follows your device’s reduced motion setting.
+
+Switching rooms keeps drafts in the current tab. Reloading, signing out or losing room access discards them. Pinned rooms, read positions and the desktop **Catch up** preference are saved per account in browser storage when available. If delivery is unconfirmed, check the room before resending.
 
 ### Keyboard shortcuts
 
@@ -101,7 +104,7 @@ Run a single server process for live presence and removal events. The current So
 | --- | --- | --- |
 | API and socket handlers | `server/` | `npm test` |
 | Production build | `client/` | `npm run build` |
-| Optional browser journeys | `client/` | `npx playwright install chromium` then `npm run test:e2e` |
+| Desktop and mobile browser journeys | `client/` | `npx playwright install chromium` then `npm run test:e2e` |
 
 Install dependencies in both directories with `npm ci` first. The API suite uses memory-only storage. Browser journeys use separate local services on ports 5017 and 5174. The repository’s CI workflow runs the API suite and client build.
 

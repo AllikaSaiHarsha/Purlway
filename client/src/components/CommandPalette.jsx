@@ -44,14 +44,17 @@ export default function CommandPalette({ actions = [], queryActions, onClose }) 
   const [selectedId, setSelectedId] = useState(null);
   const inputRef = useRef(null);
   const selectedRef = useRef(null);
+  const optionsRef = useRef(null);
   const id = useId();
   const results = useMemo(() => getResults(actions, queryActions, query), [actions, queryActions, query]);
   const active = Math.max(0, results.findIndex(({ item }) => item.id === selectedId));
   const selected = results[active]?.item;
 
   useLayoutEffect(() => {
-    selectedRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [active, selected?.id]);
+    // Keep the section title visible after filtering or wrapping to the top.
+    if (!active) optionsRef.current.scrollTop = 0;
+    else selectedRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [active, selected?.id, query]);
 
   const run = (item) => {
     if (!item) return;
@@ -84,6 +87,8 @@ export default function CommandPalette({ actions = [], queryActions, onClose }) 
           aria-activedescendant={selected ? `${id}-${active}` : undefined}
           aria-label="Search commands"
           autoComplete="off"
+          autoCapitalize="none"
+          enterKeyHint="go"
           spellCheck={false}
           placeholder="Find a room or command…"
           value={query}
@@ -97,7 +102,7 @@ export default function CommandPalette({ actions = [], queryActions, onClose }) 
           <XIcon size={18} />
         </button>
       </div>
-      <div id={id} role="listbox" aria-label="Results" className="pw-options">
+      <div id={id} ref={optionsRef} role="listbox" aria-label="Results" className="pw-options">
         {results.map(({ item, heading }, index) => (
           <div key={item.id} role="presentation">
             {heading && <div className="pw-label" aria-hidden="true">{heading}</div>}
@@ -107,13 +112,14 @@ export default function CommandPalette({ actions = [], queryActions, onClose }) 
               aria-selected={active === index}
               ref={active === index ? selectedRef : null}
               className="pw-option"
-              onMouseMove={() => setSelectedId(item.id)}
+              onMouseMove={() => { if (active !== index) setSelectedId(item.id); }}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => run(item)}
             >
               {item.icon}
               <span>{item.label}</span>
-              {active === index ? <kbd aria-hidden="true">↵</kbd> : item.hint && <kbd>{item.hint}</kbd>}
+              {item.hint && <span className="pw-option-hint">{item.hint}</span>}
+              <kbd aria-hidden="true">↵</kbd>
             </div>
           </div>
         ))}

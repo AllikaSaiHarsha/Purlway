@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownIcon, ArrowLeftIcon, ChevronDownIcon, ChevronUpIcon, LockIcon,
-  PeopleIcon, SearchIcon, SyncIcon, XIcon
+  ArrowDownIcon, ArrowLeftIcon, ChevronDownIcon, ChevronUpIcon, HashIcon, HistoryIcon,
+  PeopleIcon, SearchIcon, SidebarCollapseIcon, SidebarExpandIcon, StarFillIcon, StarIcon, XIcon
 } from '@primer/octicons-react';
 import { getSocket } from '../hooks/useSocket.js';
 import { fetchHistory, fetchActivity, fetchCatchUp } from '../lib/auth.js';
+import Avatar from './Avatar.jsx';
 import Sidebar from './Sidebar.jsx';
 import MessageRow from './MessageRow.jsx';
 import Composer from './Composer.jsx';
@@ -14,6 +15,7 @@ import PurlwayLogo from './PurlwayLogo.jsx';
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const day = message => dayFormat.format(new Date(message.createdAt));
+const scrollBehavior = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 const atBottom = el => el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 
 function readVisit(key) {
@@ -185,7 +187,7 @@ function useRoomConnection({ room, token, username, onSessionExpired, onAccessLo
         setTyping([...typists.keys()]);
       },
       receive_message: message => {
-        if (joined && message.room === room) setMessages(previous => combine(previous, [message]));
+        if (joined && message.room === room) setMessages(previous => combine(previous, [{ ...message, fresh: true }]));
       },
       message_reaction: ({ messageId, reactions }) => {
         if (!joined) return;
@@ -278,7 +280,7 @@ function RoomSearch({ messages, onSelect, onClose }) {
   );
 }
 
-function Recap({ room, token, me, messages, anchor, onJump, onClose }) {
+function Recap({ room, token, me, messages, anchor, onJump, onClose, compact }) {
   const [attempt, setAttempt] = useState(0);
   const [data, setData] = useState(null);
   const [snapshot] = useState(messages);
@@ -299,20 +301,50 @@ function Recap({ room, token, me, messages, anchor, onJump, onClose }) {
     // Preserve the snapshot while the user reads, even as new messages arrive.
   }, [room, token, anchor, attempt, snapshot]);
   return (
-    <CatchUpPanel me={me} room={room} messages={messages} lastSeenAt={anchor}
+    <CatchUpPanel compact={compact} me={me} room={room} messages={messages} lastSeenAt={anchor}
       {...data} loading={!data} onClose={onClose} onJump={onJump}
       onRetry={() => { setData(null); setAttempt(n => n + 1); }} />
   );
 }
 
+function useMedia(query) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const change = () => setMatches(media.matches);
+    change();
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, [query]);
+  return matches;
+}
+
+function sameGroup(message, previous, divider) {
+  return previous && message.username === previous.username && message.id !== divider &&
+    day(message) === day(previous) && Date.parse(message.createdAt) - Date.parse(previous.createdAt) < 240000;
+}
+
 export default function Chat({
   room, username, token, drafts, rooms, collapsed, onSelectRoom, onOpenRoomHub,
-  onExit, onAccessLost, onSessionExpired, catchUpRequest
+  onAccessLost, onSessionExpired, catchUpRequest, onDraftChange, onTogglePin,
+  onToggleSidebar, onSearch, onAskLeave, onLogout, sidebarScroll
 }) {
   const {
     messages, onlineUsers, typing, status, history, error, setError, react, send, onTyping, canRetry, retry
   } = useRoomConnection({ room, username, token, onSessionExpired, onAccessLost });
-  const [panel, setPanel] = useState('');
+  const phone = useMedia('(max-width: 760px)');
+  const wide = !useMedia('(max-width: 1040px)');
+  const [roomList, setRoomList] = useState(false);
+  const [members, setMembers] = useState(false);
+  const [recap, setRecap] = useState(() => {
+    try { return wide && localStorage.getItem('purlway:recap:' + username) === 'open'; }
+    catch { return false; }
+  });
+  const recapButton = useRef(null);
+  const recapInner = useRef(null);
+  const [closingRecap, setClosingRecap] = useState(false);
+  const sidebarButton = useRef(null);
+  const sidebarHidden = phone ? !roomList : collapsed;
   const [search, setSearch] = useState(false);
   const [hit, setHit] = useState(null);
   const [showLatest, setShowLatest] = useState(false);
@@ -323,20 +355,57 @@ export default function Chat({
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, []);
+  useEffect(() => {
+    if (!phone) setRoomList(false);
+  }, [phone]);
   const following = useRef(true);
   const priorRequest = useRef(catchUpRequest);
   const visitKey = 'chat:lastseen:' + username + ':' + room;
   const [anchor] = useState(() => readVisit(visitKey));
   const [divider, setDivider] = useState(null);
   const latest = messages.at(-1);
+  const today = dayFormat.format(new Date());
   const info = rooms.find(item => item.name === room);
   const ready = history === 'ready' && !status;
+  const obscured = members || (recap && !wide) || (phone && roomList);
+
+  const toggleRecap = useCallback(open => {
+    setRoomList(false);
+    setClosingRecap(wide && !open);
+    setRecap(open);
+    if (wide) {
+      try { localStorage.setItem('purlway:recap:' + username, open ? 'open' : 'closed'); }
+      catch { /* The panel works without persistent preferences. */ }
+    }
+    if (!open) recapButton.current?.focus({ preventScroll: true });
+  }, [username, wide]);
+
+  // Keep the contents visible while the desktop column closes. With reduced
+  // motion there is no animation to wait for, so release the panel immediately.
+  useLayoutEffect(() => {
+    if (!closingRecap) return;
+    const animations = recapInner.current?.getAnimations?.() || [];
+    if (!animations.length) {
+      setClosingRecap(false);
+      return;
+    }
+    let active = true;
+    Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+      if (active) setClosingRecap(false);
+    });
+    return () => { active = false; };
+  }, [closingRecap, wide]);
 
   useEffect(() => {
     if (catchUpRequest === priorRequest.current) return;
     priorRequest.current = catchUpRequest;
-    setPanel('recap');
-  }, [catchUpRequest]);
+    toggleRecap(true);
+  }, [catchUpRequest, toggleRecap]);
+
+  function dismissRooms() {
+    setRoomList(false);
+    requestAnimationFrame(() => sidebarButton.current?.focus({ preventScroll: true }));
+  }
 
   useEffect(() => {
     if (!ready || !anchor || divider !== null) return;
@@ -348,8 +417,9 @@ export default function Chat({
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'f' &&
           !event.altKey && !event.isComposing && !document.querySelector('dialog[open]')) {
         event.preventDefault();
+        setRoomList(false);
         setSearch(true);
-        document.getElementById('room-search')?.focus();
+        requestAnimationFrame(() => document.getElementById('room-search')?.focus());
       }
     };
     window.addEventListener('keydown', shortcut);
@@ -357,7 +427,7 @@ export default function Chat({
   }, []);
 
   const markRead = useCallback(() => {
-    if (!ready || document.hidden || panel || !following.current) return;
+    if (!ready || document.hidden || obscured || !following.current) return;
     try {
       const seen = readVisit(visitKey);
       const readThrough = latest?.createdAt || new Date().toISOString();
@@ -365,7 +435,7 @@ export default function Chat({
         localStorage.setItem(visitKey, readThrough);
       }
     } catch { /* Message history stays available without persistent storage. */ }
-  }, [ready, latest, visitKey, panel]);
+  }, [ready, latest, visitKey, obscured]);
 
   useEffect(() => {
     markRead();
@@ -385,10 +455,11 @@ export default function Chat({
     return () => resize.disconnect();
   }, []);
 
-  const jumpLatest = () => {
+  const jumpLatest = (animated = false) => {
     following.current = true;
     setShowLatest(false);
-    scroller.current.scrollTop = scroller.current.scrollHeight;
+    const log = scroller.current;
+    log.scrollTo({ top: log.scrollHeight, behavior: animated ? scrollBehavior() : 'instant' });
     markRead();
   };
   const scroll = e => {
@@ -400,9 +471,9 @@ export default function Chat({
     setHit(id);
     if (!id) return;
     const row = document.getElementById('msg-' + id);
-    if (!row) return;
+    if (!row || !scroller.current) return;
     following.current = false;
-    row.scrollIntoView({ block: 'center' });
+    row.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
     following.current = atBottom(scroller.current);
     setShowLatest(!following.current);
   }, []);
@@ -422,37 +493,56 @@ export default function Chat({
     ? typing.length + ' people are typing…'
     : typing.join(' and ') + (typing.length === 1 ? ' is typing…' : ' are typing…');
 
+  const memberLabel = room === 'general' ? 'Online now' : 'Members';
+  const sidebarLabel = phone ? 'Back to rooms' : collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+
   return (
-    <div className="chat-layout">
-      <Sidebar username={username} room={room} rooms={rooms} onlineUsers={onlineUsers}
-        onSelectRoom={onSelectRoom} onOpenRoomHub={onOpenRoomHub} collapsed={collapsed} />
-      <main className="chat-main">
+    <div className={'chat-layout' + (collapsed ? ' collapsed' : '') + (recap ? ' with-recap' : '') +
+      (phone && roomList ? ' viewing-rooms' : '')}
+      onKeyDown={event => {
+        if (roomList && event.key === 'Escape' && !event.defaultPrevented) dismissRooms();
+      }}>
+      <Sidebar username={username} room={room} rooms={rooms} drafts={drafts.current}
+        online={!status} hidden={sidebarHidden} sidebarScroll={sidebarScroll}
+        onSelectRoom={name => name === room ? dismissRooms() : onSelectRoom(name)}
+        onOpenRoomHub={onOpenRoomHub} onDismiss={dismissRooms}
+        onLogout={onLogout} onSearch={onSearch} onAskLeave={onAskLeave} />
+      <main className="chat-main" inert={phone && roomList ? '' : undefined}>
         <header className="chat-header">
-          <button type="button" className="icon-btn" title="Back to rooms" aria-label="Back to rooms" onClick={onExit}>
-            <ArrowLeftIcon size={17} />
+          <button type="button" ref={sidebarButton} className="icon-btn sidebar-toggle"
+            title={sidebarLabel} aria-label={sidebarLabel} aria-controls="room-sidebar"
+            aria-expanded={!sidebarHidden} onClick={() => phone ? setRoomList(true) : onToggleSidebar()}>
+            {phone ? <ArrowLeftIcon size={21} /> :
+              collapsed ? <SidebarExpandIcon size={18} /> : <SidebarCollapseIcon size={18} />}
           </button>
           <div className="room-title">
             <h1 ref={heading} tabIndex={-1} title={'#' + room + (info?.locked ? ' · Password protected' : '')}>
-              <span aria-hidden="true">#</span>
+              <HashIcon size={phone ? 17 : 21} />
               <span>{room}</span>
-              {info?.locked && <LockIcon size={14} aria-hidden="true" />}
             </h1>
-            <span className="room-presence">{!status && <><i />{onlineUsers.length} online</>}</span>
+            <button type="button" className="icon-btn room-star" aria-pressed={!!info?.pinned}
+              title={(info?.pinned ? 'Unpin #' : 'Pin #') + room} aria-label={'Pin #' + room}
+              onClick={onTogglePin}>
+              {info?.pinned ? <StarFillIcon size={17} /> : <StarIcon size={17} />}
+            </button>
           </div>
+          <button type="button" className="room-action room-people" data-online={!status}
+            aria-label={memberLabel} title={memberLabel} aria-describedby="room-presence" onClick={() => setMembers(true)}>
+            {onlineUsers.length ? onlineUsers.slice(0, 3).map(name =>
+              <Avatar key={name} name={name} own={name === username} size={26} />
+            ) : <PeopleIcon size={17} />}
+            <span id="room-presence">{status ? memberLabel : onlineUsers.length + ' online'}</span>
+          </button>
           <button type="button" className="icon-btn" ref={searchTrigger}
-            title="Find in recent messages (Ctrl/⌘ + Shift + F)" aria-label="Find in recent messages" aria-keyshortcuts="Control+Shift+f Meta+Shift+f" aria-expanded={search}
+            title="Find in recent messages (Ctrl/⌘ + Shift + F)" aria-label="Find in recent messages"
+            aria-keyshortcuts="Control+Shift+f Meta+Shift+f" aria-expanded={search}
             onClick={() => search ? closeSearch() : setSearch(true)}>
-            <SearchIcon size={17} />
+            <SearchIcon size={19} />
           </button>
-          <button type="button" className="room-action"
-            aria-label={room === 'general' ? 'Online now' : 'Members'}
-            title={room === 'general' ? 'Online now' : 'Members'}
-            onClick={() => setPanel('members')}>
-            <PeopleIcon size={17} /><span>{room === 'general' ? 'Online now' : 'Members'}</span>
-          </button>
-          <button type="button" className="room-action recap" aria-label="Catch me up" title="Catch me up"
-            onClick={() => setPanel('recap')}>
-            <SyncIcon size={16} /><span>Catch me up</span>
+          <button type="button" className="room-action recap" ref={recapButton}
+            aria-expanded={recap} aria-label="Catch me up" title="Catch me up"
+            onClick={() => toggleRecap(!recap)}>
+            <HistoryIcon size={17} /><span>Catch up</span>
           </button>
         </header>
 
@@ -491,34 +581,47 @@ export default function Chat({
               {messages.map((m, index) => (
                 <Fragment key={m.id}>
                   {(!index || day(m) !== day(messages[index - 1])) && (
-                    <div className="chat-divider">{day(m)}</div>
+                    <div className="chat-divider">{day(m) === today ? 'Today' : day(m)}</div>
                   )}
                   {m.id === divider && <div className="chat-divider unread">New messages</div>}
-                  <MessageRow message={m} me={username} onReact={react} onReply={reply} highlighted={hit === m.id} />
+                  <MessageRow message={m} me={username} onReact={react} onReply={reply}
+                    grouped={sameGroup(m, messages[index - 1], divider)} fresh={!!m.fresh} highlighted={hit === m.id} />
                 </Fragment>
               ))}
             </div>
           </div>
           {showLatest && (
-            <button type="button" className="btn jump-latest" onClick={jumpLatest}>
+            <button type="button" className="btn jump-latest" onClick={() => jumpLatest(true)}>
               <ArrowDownIcon size={15} /> Jump to latest
             </button>
           )}
         </div>
 
-        <div className="chat-typing" role="status">{typing.length > 0 && typingLabel}</div>
-        <Composer ref={composer} room={room} drafts={drafts} online={!status}
+        <div className="chat-typing" role="status">{typing.length > 0 && <span>{typingLabel}</span>}</div>
+        <Composer ref={composer} room={room} drafts={drafts} onDraftChange={onDraftChange} online={!status}
           onTyping={onTyping} onSend={async text => { await send(text); if (scroller.current) jumpLatest(); }} />
 
-        {panel === 'members' && (
-          <MembersPanel me={username} room={room} onlineUsers={onlineUsers} onClose={() => setPanel('')} />
-        )}
-        {panel === 'recap' && (
-          <Recap room={room} me={username} token={token} messages={messages} anchor={anchor}
-            onClose={() => setPanel('')}
-            onJump={id => { setPanel(''); setSearch(false); jump(id); }} />
+        {members && (
+          <MembersPanel me={username} room={room} onlineUsers={onlineUsers} onClose={() => setMembers(false)} />
         )}
       </main>
+      <div className="recap-slot" inert={recap ? undefined : ''}>
+        {(recap || (wide && closingRecap)) && (
+          <div className="recap-inner" ref={recapInner}>
+            <Recap compact={!wide} room={room} me={username} token={token} messages={messages} anchor={anchor}
+              onClose={() => toggleRecap(false)}
+              onJump={id => {
+                if (!wide) toggleRecap(false);
+                setSearch(false);
+                // Wait for native dialog focus restoration before moving to the message.
+                requestAnimationFrame(() => {
+                  jump(id);
+                  document.getElementById('msg-' + id)?.focus({ preventScroll: true });
+                });
+              }} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

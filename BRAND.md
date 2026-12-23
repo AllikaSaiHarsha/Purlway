@@ -22,14 +22,23 @@ The [dusk illustration](client/public/dusk.svg) pairs a paper plane with a windi
 | Surface | `#1e2027` | Sidebar, forms and dialogs |
 | Raised surface | `#272a32` | Secondary controls and hover states |
 | Linen | `#f5f1ec` | Primary text |
-| Muted linen | `#b9b6b5` | Supporting text and timestamps |
+| Muted | `#b6b7bd` | Supporting text and inactive navigation |
+| Secondary | `#a7a9b3` | Timestamps and secondary icons |
 | Copper | `#e7a176` | Mark, primary actions, pins and selection |
 | Warm copper | `#f6bb94` | Links and keyboard focus |
 | Dark ink | `#211b19` | Text and icons on copper |
 | Soft green | `#93c5a9` | Presence and success |
 | Rose | `#ffaaa7` | Errors and destructive actions |
 
-Use the shared variables in [index.css](client/src/index.css). Keep layout rules with their view in [workspace.css](client/src/workspace.css), [conversation.css](client/src/conversation.css) or [panels.css](client/src/panels.css).
+Use the shared variables in [index.css](client/src/index.css). Keep view-specific styles with the part of Studio they describe.
+
+| View | Styles |
+| --- | --- |
+| Sign-in, registration and room directory | [entry.css](client/src/entry.css) |
+| Room list, account menu and workspace layout | [workspace.css](client/src/workspace.css) |
+| Chat header, search, history and shared images | [conversation.css](client/src/conversation.css) |
+| Portraits, messages, reactions and composer | [messages.css](client/src/messages.css) |
+| Commands, members, Catch up and confirmations | [panels.css](client/src/panels.css) |
 
 ## Type and voice
 
@@ -37,9 +46,15 @@ Use the system sans-serif for the interface, Georgia italic for the second line 
 
 Use action labels that explain what will happen. **Back to rooms** keeps membership. **Leave room** removes it after confirmation. Explain whether a failed message can be retried or its delivery is uncertain.
 
+## Studio layout and motion
+
+Keep conversations centered in the available space. Show pinned rooms first in the collapsible sidebar. Above 1040 pixels, Catch up can stay beside the conversation. At narrower widths it opens over chat. At 760 pixels and below, the back arrow opens a full-width room list and keeps the conversation connected.
+
+Use short transitions for actions and slightly longer ones for movement between views. Ease new messages into place once. Keep previously loaded history still. The paper plane moves once on entry. Respect reduced motion for panels, scrolling and artwork.
+
 ## Interaction
 
 - Keep keyboard focus visible. Dialogs contain focus and return it to the opener when possible.
 - Pair colors with labels or icons. Pin and reaction buttons expose their selected state.
-- Let users who prefer reduced motion skip transitions.
-- Below 761 pixels, keep room switching in a horizontal strip and make message actions available without hovering.
+- Make message actions available on focus and hover. On touch screens, show a menu on each message.
+- Keep previews private until the reader chooses to load an image from the displayed host.

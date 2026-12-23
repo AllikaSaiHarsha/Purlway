@@ -1,15 +1,16 @@
 import { useId, useState } from 'react';
 import { EyeClosedIcon, EyeIcon } from '@primer/octicons-react';
 
-export default function Field({ label, icon: Icon, hint = '', secret = false, ...input }) {
+export default function Field({ label, icon: Icon, hint = '', secret = false, inputRef, ...input }) {
   const id = useId();
   const [visible, setVisible] = useState(false);
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <div className="field-control">
-        <Icon size={16} aria-hidden="true" />
+        {Icon && <Icon size={16} aria-hidden="true" />}
         <input
+          ref={inputRef}
           id={id}
           type={secret && !visible ? 'password' : 'text'}
           spellCheck={false}

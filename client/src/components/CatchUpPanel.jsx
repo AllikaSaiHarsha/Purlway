@@ -1,15 +1,24 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightIcon, CheckCircleIcon } from '@primer/octicons-react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRightIcon, CheckCircleIcon, HistoryIcon, XIcon } from '@primer/octicons-react';
 import Avatar from './Avatar.jsx';
-import Dialog, { PanelHeader } from './Dialog.jsx';
+import Dialog from './Dialog.jsx';
 
 const WEEKS = 12;
 const DAYS = WEEKS * 7;
 const MS_PER_DAY = 86400000;
 const shortDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' });
+const tableDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const localTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+const localDay = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
 const messageCount = count => count.toLocaleString() + (count === 1 ? ' message' : ' messages');
+
+function timestamp(value) {
+  const date = new Date(value);
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return localTime.format(date);
+  return date.getFullYear() === today.getFullYear() ? localDay.format(date) : date.toLocaleDateString();
+}
 
 function buildDays(activity, mine) {
   // The API groups by UTC date. Use its clock for the window, even if the
@@ -24,10 +33,12 @@ function buildDays(activity, mine) {
   });
 }
 
-function Activity({ activity }) {
+const Activity = memo(function Activity({ activity }) {
   const [mine, setMine] = useState(false);
   const [selected, setSelected] = useState(DAYS - 1);
   const [hovered, setHovered] = useState(null);
+  const [focused, setFocused] = useState(false);
+  const helpId = useId();
   const buttons = useRef([]);
   const viewport = useRef(null);
   useLayoutEffect(() => {
@@ -35,7 +46,7 @@ function Activity({ activity }) {
     viewport.current.scrollLeft = viewport.current.scrollWidth;
   }, []);
   const cells = useMemo(() => buildDays(activity, mine), [activity, mine]);
-  const day = cells[hovered ?? selected];
+  const day = hovered !== null || focused ? cells[hovered ?? selected] : null;
   const total = cells.reduce((sum, cell) => sum + cell.count, 0);
   const activeDays = cells.filter(cell => cell.count).length;
   let streak = 0;
@@ -67,17 +78,11 @@ function Activity({ activity }) {
           <button type="button" aria-pressed={mine} onClick={() => setMine(true)}>You</button>
         </div>
       </div>
-      <dl className="pw-stats" aria-live="polite" aria-atomic="true">
-        <div><dt>Messages</dt><dd>{total.toLocaleString()}</dd></div>
-        <div><dt>Active days</dt><dd>{activeDays}</dd></div>
-        <div><dt>Day streak</dt><dd>{streak}</dd></div>
-      </dl>
       <div className="pw-chart-scroll" ref={viewport}>
         <div className="pw-grid" role="grid" aria-label={mine ? 'Your daily messages' : 'Daily room messages'}
-          aria-describedby="pw-grid-help" onMouseLeave={() => setHovered(null)}>
+          aria-describedby={helpId} onMouseLeave={() => setHovered(null)} onBlur={() => setFocused(false)}>
           {Array.from({ length: 7 }, (_, row) => (
             <div role="row" key={row}>
-              <span role="rowheader">{weekday.format(cells[row].date)}</span>
               {Array.from({ length: WEEKS }, (_, week) => {
                 const index = week * 7 + row;
                 const cell = cells[index];
@@ -92,8 +97,8 @@ function Activity({ activity }) {
                       tabIndex={selected === index ? 0 : -1}
                       data-level={level}
                       onMouseEnter={() => setHovered(index)}
-                      onClick={() => { setHovered(null); setSelected(index); }}
-                      onFocus={() => { setHovered(null); setSelected(index); }}
+                      onClick={event => event.currentTarget.focus({ preventScroll: true })}
+                      onFocus={() => { setFocused(true); setHovered(null); setSelected(index); }}
                       onKeyDown={event => navigate(event, index)}
                     />
                   </div>
@@ -103,23 +108,46 @@ function Activity({ activity }) {
           ))}
         </div>
       </div>
-      <p id="pw-grid-help" className="sr-only">Use arrow keys to explore daily counts. Dates are in UTC.</p>
+      <p id={helpId} className="sr-only">Use arrow keys to explore daily counts. Dates are in UTC.</p>
       <div className="pw-chart-caption">
-        <span>{shortDate.format(day.date)} UTC · {messageCount(day.count)}</span>
+        <span role="status" className={day ? 'sr-only' : undefined}>
+          <span className="sr-only">{mine ? 'You' : 'Room'}, last 12 weeks, </span>
+          {messageCount(total)}
+        </span>
+        {day && <span>{shortDate.format(day.date)} UTC · {messageCount(day.count)}</span>}
         <span className="pw-legend" aria-hidden="true">
           Less {[0, 1, 2, 3, 4].map(level => <i key={level} data-level={level} />)} More
         </span>
       </div>
+      <details className="pw-totals">
+        <summary>Daily totals · UTC</summary>
+        <p>{messageCount(total)} · {activeDays} active {activeDays === 1 ? 'day' : 'days'} · {streak}-day streak</p>
+        <table>
+          <caption className="sr-only">{mine ? 'Your messages' : 'Room messages'} by date in UTC</caption>
+          <thead><tr><th scope="col">Date</th><th scope="col">Messages</th></tr></thead>
+          <tbody>
+            {cells.slice().reverse().map(cell => (
+              <tr key={cell.key}>
+                <th scope="row"><time dateTime={cell.key}>{tableDate.format(cell.date)}</time></th>
+                <td>{cell.count.toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
     </section>
   );
-}
+});
 
-function Highlights({ me, messages, catchUpData, lastSeenAt, onJump }) {
+function Highlights({ me, room, messages, catchUpData, lastSeenAt, onJump }) {
   const recent = (catchUpData?.messages || messages).filter(m => m.username !== 'system');
-  const anchor = lastSeenAt && new Date(lastSeenAt).getTime();
-  const missed = anchor ? recent.filter(m => new Date(m.createdAt).getTime() > anchor) : recent.slice(-25);
-  const count = anchor ? catchUpData?.totalCount ?? missed.length : missed.length;
-  const people = anchor ? catchUpData?.peopleCount ?? new Set(missed.map(m => m.username)).size : null;
+  const anchor = Date.parse(lastSeenAt);
+  const sinceVisit = Number.isFinite(anchor);
+  const complete = sinceVisit && !catchUpData?.partial;
+  const missed = sinceVisit ? recent.filter(m => Date.parse(m.createdAt) > anchor) : recent.slice(-25);
+  const count = complete ? catchUpData?.totalCount ?? missed.length : missed.length;
+  const people = complete && catchUpData?.peopleCount != null
+    ? catchUpData.peopleCount : new Set(missed.map(m => m.username)).size;
   const loaded = new Set(messages.map(m => m.id));
 
   // One preview per person so a run of messages from one writer cannot
@@ -134,7 +162,7 @@ function Highlights({ me, messages, catchUpData, lastSeenAt, onJump }) {
     return (
       <p className="pw-caught-up" role="status">
         <CheckCircleIcon size={18} />
-        {anchor ? 'You’re all caught up.' : 'No messages yet.'}
+        {sinceVisit ? 'You’re all caught up in #' + room + '.' : 'No messages in #' + room + ' yet.'}
       </p>
     );
   }
@@ -142,11 +170,13 @@ function Highlights({ me, messages, catchUpData, lastSeenAt, onJump }) {
 
   return (
     <section aria-label="Recent messages">
-      <p className="pw-summary" role="status">
-        {!anchor || catchUpData?.partial
-          ? 'Highlights from the latest ' + messageCount(missed.length)
-          : `${messageCount(count)} from ${people} ${people === 1 ? 'person' : 'people'} since your last visit`}
-      </p>
+      <div className="pw-summary" role="status">
+        <strong>{!complete && 'Latest '}{messageCount(count)}</strong>
+        <span>{people.toLocaleString()} {people === 1 ? 'person' : 'people'} in #{room}
+          {complete && <> since <time dateTime={lastSeenAt} title={new Date(anchor).toLocaleString()}>{timestamp(anchor)}</time></>}
+        </span>
+      </div>
+      {highlights.size > 0 && <h3 className="pw-label">Latest by person</h3>}
       {[...highlights.values()].map(message => {
         const canJump = loaded.has(message.id);
         return (
@@ -157,13 +187,21 @@ function Highlights({ me, messages, catchUpData, lastSeenAt, onJump }) {
             disabled={!canJump}
             onClick={() => onJump(message.id)}
           >
-            <Avatar name={message.username} size={30} own={message.username === me} />
-            <span className="pw-preview">
-              <strong>{message.username}</strong>
-              <span>{message.text}</span>
-              {!canJump && <small>Outside the current message history</small>}
+            <span className="pw-highlight-head">
+              <Avatar name={message.username} size={27} />
+              <strong>{message.username}{message.username === me && ' (you)'}</strong>
+              <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
+                {timestamp(message.createdAt)}
+              </time>
+              {canJump && <><span className="sr-only">Jump to message</span><ArrowUpRightIcon size={15} /></>}
             </span>
-            {canJump && <><span className="sr-only">Jump to message</span><ArrowRightIcon size={16} /></>}
+            <span className="pw-preview">
+              {message.text
+                  .replace(/^> \*\*[^\n]+?\*\* [^\n]*\n\n(?=\S)/, '')
+                  .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+                  .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt) => alt || 'Image')}
+            </span>
+            {!canJump && <small>Outside the current message history</small>}
           </button>
         );
       })}
@@ -172,18 +210,31 @@ function Highlights({ me, messages, catchUpData, lastSeenAt, onJump }) {
 }
 
 export default function CatchUpPanel({
-  me, room, messages, catchUpData, lastSeenAt, activity, activityUnavailable, loading, onClose, onJump, onRetry
+  me, room, messages, catchUpData, lastSeenAt, activity, activityUnavailable, loading, compact, onClose, onJump, onRetry
 }) {
+  const closeRef = useRef(null);
+  useLayoutEffect(() => {
+    if (!compact) closeRef.current?.focus({ preventScroll: true });
+  }, [compact]);
+
   const missingActivity = activityUnavailable || !activity || activity.partial;
-  return (
-    <Dialog label="Catch me up" className="pw-catchup" onClose={onClose}>
-      <PanelHeader title="Catch me up" room={room} onClose={onClose} />
+  const content = (
+    <>
+      <header className="pw-heading">
+        <HistoryIcon size={19} />
+        <h2>Catch up</h2>
+        <button ref={closeRef} type="button" className="icon-btn" aria-label="Close catch up" onClick={onClose}>
+          <XIcon size={20} />
+        </button>
+      </header>
       <div className="pw-body">
         {loading ? (
-          <p role="status" className="pw-notice">Gathering recent messages and activity…</p>
+          <p role="status" className="pw-notice">
+            <span className="spinner" aria-hidden="true" /> Gathering recent messages and activity…
+          </p>
         ) : (
           <>
-            <Highlights me={me} messages={messages} catchUpData={catchUpData}
+            <Highlights me={me} room={room} messages={messages} catchUpData={catchUpData}
               lastSeenAt={lastSeenAt} onJump={onJump} />
             {catchUpData?.partial && (
               <p className="pw-notice" role="status">The full recap is unavailable. Only recent messages are included.</p>
@@ -192,11 +243,28 @@ export default function CatchUpPanel({
               ? <p className="pw-notice" role="status">Daily activity is unavailable.</p>
               : <Activity activity={activity} />}
             {onRetry && (missingActivity || catchUpData?.partial) && (
-              <button type="button" className="btn" onClick={onRetry}>Try again</button>
+              <button type="button" className="btn" onClick={() => {
+                closeRef.current?.focus({ preventScroll: true });
+                onRetry();
+              }}>Try again</button>
             )}
           </>
         )}
       </div>
-    </Dialog>
+    </>
+  );
+
+  if (compact) return (
+    <Dialog label="Catch me up" className="pw-catchup" onClose={onClose}>{content}</Dialog>
+  );
+  return (
+    <aside className="pw-catchup" aria-label="Catch me up" onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}>
+      {content}
+    </aside>
   );
 }

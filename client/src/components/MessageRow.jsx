@@ -1,10 +1,12 @@
-import { Component, lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
-import { CheckIcon, CopyIcon, ReplyIcon, SmileyIcon } from '@primer/octicons-react';
+import { Component, lazy, memo, Suspense, useEffect, useState } from 'react';
+import { CheckIcon, CopyIcon, KebabHorizontalIcon, ReplyIcon, SmileyIcon, XIcon } from '@primer/octicons-react';
 import Avatar from './Avatar.jsx';
+import Dialog from './Dialog.jsx';
+import { EmojiPicker } from './Composer.jsx';
 import { copyText } from '../lib/clipboard.js';
+import '../messages.css';
 
 const MarkdownBody = lazy(() => import('./MarkdownBody.jsx'));
-const REACTIONS = ['👍', '👎', '😄', '🎉', '😕', '❤️', '🚀', '👀'];
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
 // If the markdown bundle is unavailable, keep the conversation readable.
@@ -26,89 +28,54 @@ class MessageContent extends Component {
   }
 }
 
-function RowActions({ message, me, onReact, onReply }) {
-  const [open, setOpen] = useState(false);
-  const [status, setStatus] = useState('');
-  const actions = useRef(null);
-  const trigger = useRef(null);
-  const timer = useRef(null);
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  useEffect(() => {
-    if (!open) return;
-    const closeOutside = event => {
-      if (!actions.current?.contains(event.target)) setOpen(false);
-    };
-    const picker = actions.current.querySelector('.react-picker');
-    picker.querySelector('button')?.focus({ preventScroll: true });
-    picker.scrollIntoView({ block: 'nearest' });
-    document.addEventListener('pointerdown', closeOutside);
-    document.addEventListener('focusin', closeOutside);
-    return () => {
-      document.removeEventListener('pointerdown', closeOutside);
-      document.removeEventListener('focusin', closeOutside);
-    };
-  }, [open]);
-
-  const close = () => {
-    setOpen(false);
-    trigger.current?.focus({ preventScroll: true });
-  };
-
-  const copy = async () => {
-    const success = await copyText(message.text);
-    clearTimeout(timer.current);
-    setStatus(success ? 'Copied' : 'Copy failed');
-    timer.current = setTimeout(() => setStatus(''), 2000);
-  };
-
-  return (
-    <div className="row-actions" ref={actions} onKeyDown={e => {
-      if (e.key === 'Escape' && open) {
-        e.stopPropagation();
-        close();
-      }
-    }}>
-      {status && <span className="copy-status" role="status">{status}</span>}
-      <button type="button" className="icon-btn" aria-label="Copy message" title="Copy message"
-        onClick={() => { setOpen(false); copy(); }}>
-        {status === 'Copied' ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
-      </button>
-      <button type="button" className="icon-btn" aria-label="Quote reply" title="Quote reply"
-        onClick={() => { setOpen(false); onReply(message); }}>
-        <ReplyIcon size={16} />
-      </button>
-      <button type="button" className="icon-btn" ref={trigger}
-        aria-label="Add reaction" title="Add reaction" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <SmileyIcon size={16} />
-      </button>
-      {open && (
-        <div className="react-picker" role="group" aria-label="Choose a reaction">
-          {REACTIONS.map(emoji => (
-            <button type="button" key={emoji} aria-label={'React ' + emoji}
-              aria-pressed={!!message.reactions?.some(r => r.emoji === emoji && r.users.includes(me))}
-              onClick={() => { close(); onReact(message.id, emoji); }}>
-              {emoji}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function MessageRow({ message, me, onReact, onReply, highlighted }) {
+function MessageRow({ message, me, onReact, onReply, highlighted, grouped, fresh }) {
   const own = message.username === me;
   const date = new Date(message.createdAt);
+  const time = timeFormat.format(date);
+  const author = message.username + ' at ' + time;
+  const [panel, setPanel] = useState('');
+  const [status, setStatus] = useState('');
+  const [arriving] = useState(fresh);
+  const close = () => setPanel('');
+  const react = () => setPanel('reactions');
+
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(''), 2000);
+    return () => clearTimeout(timer);
+  }, [status]);
+
+  const copy = async () => {
+    close();
+    setStatus('');
+    const copied = await copyText(message.text);
+    setStatus(copied ? 'Copied' : 'Copy failed');
+  };
+
+  const actions = [
+    { label: 'Quote reply', Icon: ReplyIcon, run: () => { close(); onReply(message); } },
+    { label: 'Add reaction', Icon: SmileyIcon, run: react, dialog: true },
+    { label: 'Copy message', Icon: status === 'Copied' ? CheckIcon : CopyIcon, run: copy }
+  ];
+  const buttons = labelled => actions.map(({ label, Icon, run, dialog }) => (
+    <button type="button" key={label} className={labelled ? 'message-option' : 'icon-btn'}
+      aria-label={label} title={label} aria-haspopup={dialog ? 'dialog' : undefined} onClick={run}>
+      <Icon size={16} />{labelled && label}
+    </button>
+  ));
+
+  const classes = [
+    'message-row', grouped && 'grouped', highlighted && 'hit', arriving && 'fresh'
+  ].filter(Boolean).join(' ');
+
   return (
-    <article id={'msg-' + message.id} className={'message-row' + (highlighted ? ' hit' : '')}>
-      <Avatar name={message.username} own={own} size={34} />
+    <article id={'msg-' + message.id} className={classes} aria-label={author} tabIndex={-1}>
+      <Avatar name={message.username} size={38} />
       <div className="message-content">
         <header className="message-head">
           <strong>{message.username}</strong>
           {own && <span className="self-label">You</span>}
-          <time dateTime={message.createdAt} title={date.toLocaleString()}>{timeFormat.format(date)}</time>
-          <RowActions message={message} me={me} onReact={onReact} onReply={onReply} />
+          <time dateTime={message.createdAt} title={date.toLocaleString()}>{time}</time>
         </header>
         <MessageContent text={message.text} />
         {message.reactions?.length > 0 && (
@@ -120,9 +87,36 @@ function MessageRow({ message, me, onReact, onReply, highlighted }) {
                 <span>{emoji}</span> {users.length}
               </button>
             ))}
+            <button type="button" className="reaction-pill reaction-add" title="Add a reaction"
+              aria-haspopup="dialog" aria-label="Add a reaction" onClick={react}>
+              <SmileyIcon size={15} />
+            </button>
           </div>
         )}
       </div>
+      <div className="row-actions" role="group" aria-label={'Actions for ' + author}>
+        {buttons(false)}
+      </div>
+      <button type="button" className="icon-btn mobile-actions" aria-label={'Message actions for ' + author}
+        aria-haspopup="dialog" onClick={() => setPanel('actions')}>
+        <KebabHorizontalIcon size={16} />
+      </button>
+      {status && <span className="copy-status" role="status">{status}</span>}
+      {panel === 'actions' && (
+        <Dialog label={'Message actions for ' + author} className="message-dialog" onClose={close}>
+          <header>
+            <h2>{message.username} · {time}</h2>
+            <button type="button" className="icon-btn" aria-label="Close" onClick={close}><XIcon size={18} /></button>
+          </header>
+          {buttons(true)}
+        </Dialog>
+      )}
+      {panel === 'reactions' && (
+        <EmojiPicker message={message} me={me} onClose={close} onPick={emoji => {
+          close();
+          onReact(message.id, emoji);
+        }} />
+      )}
     </article>
   );
 }

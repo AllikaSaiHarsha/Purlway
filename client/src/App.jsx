@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftIcon, HashIcon, PlusIcon, SignInIcon, SignOutIcon, StarIcon, SyncIcon, XCircleIcon
+  ArrowLeftIcon, HashIcon, PlusIcon, SignInIcon, SignOutIcon, StarIcon, HistoryIcon, XCircleIcon
 } from '@primer/octicons-react';
 import AppHeader from './components/AppHeader.jsx';
 import AuthScreen from './components/AuthScreen.jsx';
@@ -123,6 +123,12 @@ function Workspace({ username, token, onLogout, onSessionExpired }) {
     catch { /* Pinning also works with storage disabled. */ }
   };
   const [room, setRoom] = useState('');
+  const [lastRoom, setLastRoom] = useState('');
+  const selectRoom = name => {
+    setRoom(name);
+    setLastRoom(name);
+    setIntent(null);
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -136,6 +142,10 @@ function Workspace({ username, token, onLogout, onSessionExpired }) {
   });
   // Lives exactly as long as this signed-in workspace, including room switches.
   const drafts = useRef(new Map());
+  const sidebarScroll = useRef(0);
+  // A draft marker changes only when a room gains or loses a draft.
+  const [, setDraftRevision] = useState(0);
+  const draftChanged = useCallback(() => setDraftRevision(n => n + 1), []);
   const revision = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -220,11 +230,11 @@ function Workspace({ username, token, onLogout, onSessionExpired }) {
   /** @type {{ id: string, section?: string, label: string, keywords?: string, icon: import('react').ReactNode, run: () => void }[]} */
   const commands = rooms.filter(item => item.name !== room).map(item => ({
     id: 'room-' + item.name, section: 'Rooms', label: 'Go to #' + item.name,
-    icon: <HashIcon />, run: () => setRoom(item.name)
+    icon: <HashIcon />, run: () => selectRoom(item.name)
   }));
   if (room) {
     commands.push(
-      { id: 'recap', label: 'Catch me up', keywords: 'recap missed activity', icon: <SyncIcon />, run: () => setCatchUpRequest(n => n + 1) },
+      { id: 'recap', label: 'Catch me up', keywords: 'recap missed activity', icon: <HistoryIcon />, run: () => setCatchUpRequest(n => n + 1) },
       { id: 'hub', label: 'Back to rooms', keywords: 'home lobby', icon: <ArrowLeftIcon />, run: () => openHub() }
     );
   }
@@ -252,17 +262,18 @@ function Workspace({ username, token, onLogout, onSessionExpired }) {
 
   return (
     <div className="app-frame">
-      <AppHeader
-        stage={room ? 'chat' : 'lobby'} username={username} room={room}
-        sidebarCollapsed={collapsed} onToggleSidebar={toggleSidebar}
-        onLeave={() => openHub()} canLeave={canLeave} onAskLeave={() => setPendingLeave(room)}
-        onSearch={() => setPaletteOpen(true)} onLogout={onLogout}
-      />
+      {!room && (
+        <AppHeader username={username} onSearch={() => setPaletteOpen(true)} onLogout={onLogout}
+          onBack={lastRoom && rooms.some(item => item.name === lastRoom) ? () => selectRoom(lastRoom) : null} />
+      )}
       {room ? (
         <Chat
           key={room} username={username} token={token} room={room} rooms={rooms}
-          drafts={drafts} collapsed={collapsed} onSelectRoom={setRoom}
-          onOpenRoomHub={openHub} onExit={() => openHub()} onAccessLost={accessLost}
+          drafts={drafts} onDraftChange={draftChanged} onSelectRoom={selectRoom}
+          collapsed={collapsed} onToggleSidebar={toggleSidebar} sidebarScroll={sidebarScroll}
+          onSearch={() => setPaletteOpen(true)} onTogglePin={() => togglePin(room)}
+          onAskLeave={canLeave ? () => setPendingLeave(room) : null} onLogout={onLogout}
+          onOpenRoomHub={openHub} onAccessLost={accessLost}
           catchUpRequest={catchUpRequest} onSessionExpired={onSessionExpired}
         />
       ) : (
@@ -270,10 +281,10 @@ function Workspace({ username, token, onLogout, onSessionExpired }) {
           username={username} token={token} intent={intent} notice={notice}
           drafts={drafts.current} onTogglePin={togglePin}
           rooms={rooms} error={error} loading={loading} onRetry={refresh}
-          onSelectRoom={setRoom} onAskLeave={setPendingLeave}
+          onSelectRoom={selectRoom} onAskLeave={setPendingLeave}
           onJoined={result => {
             updateRooms(result.rooms);
-            setRoom(result.room);
+            selectRoom(result.room);
           }}
         />
       )}

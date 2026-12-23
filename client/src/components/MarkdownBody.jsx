@@ -3,6 +3,8 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { CheckIcon, CopyIcon } from '@primer/octicons-react';
+import { createPortal } from 'react-dom';
+import Dialog from './Dialog.jsx';
 import { copyText } from '../lib/clipboard.js';
 
 // Plain-text extraction from an hast subtree (used by the copy button).
@@ -61,6 +63,7 @@ function CodeBlock({ node, children }) {
 // Do not contact a sender-selected host until the reader chooses to load it.
 function Attachment({ src, alt }) {
   const [loaded, setLoaded] = useState('');
+  const [large, setLarge] = useState(false);
   const [error, setError] = useState(false);
   let url;
   try {
@@ -71,8 +74,21 @@ function Attachment({ src, alt }) {
   if (!['http:', 'https:'].includes(url.protocol)) return <span>{alt || 'Image unavailable'}</span>;
   if (loaded === src && !error) {
     return (
-      <img src={src} alt={alt || 'Shared image'} referrerPolicy="no-referrer"
-        loading="lazy" decoding="async" onError={() => setError(true)} />
+      <>
+        <button type="button" className="image-preview" aria-label={'Enlarge ' + (alt || 'shared image')}
+          aria-haspopup="dialog" onClick={event => { event.preventDefault(); setLarge(true); }}>
+          <img src={src} alt={alt || 'Shared image'} referrerPolicy="no-referrer"
+            loading="lazy" decoding="async" onError={() => setError(true)} />
+        </button>
+        {large && createPortal(
+          <Dialog label={alt || 'Shared image'} className="image-dialog" onClose={() => setLarge(false)}>
+            <button type="button" aria-label="Close image" onClick={() => setLarge(false)}>
+              <img src={src} alt={alt || 'Shared image'} referrerPolicy="no-referrer" />
+              <span>Close image</span>
+            </button>
+          </Dialog>, document.body
+        )}
+      </>
     );
   }
   return (

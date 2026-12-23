@@ -1,4 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 800 820" fill="none">
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .flight-path { animation: trail 1.15s cubic-bezier(.2,.75,.22,1) both; }
+      .plane { transform-origin: 633px 192px; animation: glide 1.25s cubic-bezier(.2,.75,.22,1) both; }
+      @keyframes trail { from { stroke-dashoffset: 75; opacity: .12; } }
+      @keyframes glide {
+        from { opacity: .25; transform: translate(-42px,16px) rotate(8deg); }
+        68% { opacity: 1; transform: translate(3px,-2px) rotate(-1deg); }
+      }
+    }
+  </style>
   <defs>
     <linearGradient id="sky" x2="0" y2="1">
       <stop stop-color="#28283d" stop-opacity="0"/>
@@ -88,10 +99,12 @@
     <path d="m0 664 206 74L70 820H0zm800-22L379 820h421z"/>
   </g>
   <path fill="url(#dots)" d="M0 300h800v520H0z"/>
-  <path d="M-5 371C138 449 403 168 333 164s-10 193 262 42" stroke="#ffedd0" stroke-dasharray="6 9" stroke-linecap="round" stroke-width="2"/>
-  <g transform="translate(578 169) rotate(-9)">
-    <path fill="#fff2d6" d="M0 22 109 0 52 68 38 38Z"/>
-    <path fill="#db8b62" d="m38 38 71-38-81 31-7 26 19-12z"/>
-    <path fill="#995456" d="m21 57 17-19 4 8z"/>
+  <path class="flight-path" d="M-5 371C138 449 403 168 333 164s-10 193 262 42" stroke="#ffedd0" stroke-dasharray="6 9" stroke-linecap="round" stroke-width="2"/>
+  <g class="plane">
+    <g transform="translate(578 169) rotate(-9)">
+      <path fill="#fff2d6" d="M0 22 109 0 52 68 38 38Z"/>
+      <path fill="#db8b62" d="m38 38 71-38-81 31-7 26 19-12z"/>
+      <path fill="#995456" d="m21 57 17-19 4 8z"/>
+    </g>
   </g>
 </svg>

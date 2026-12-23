@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { XIcon } from '@primer/octicons-react';
+import { AlertIcon, XIcon } from '@primer/octicons-react';
 import useModalFocus from '../hooks/useModalFocus.js';
 
 export default function Dialog({ label, descriptionId = undefined, onClose, initialFocusRef = undefined, className = '', children }) {
@@ -35,8 +35,8 @@ export function PanelHeader({ title, room, onClose }) {
   return (
     <header className="pw-heading">
       <div>
-        <span className="pw-room">#{room}</span>
         <h2>{title}</h2>
+        {room && <span className="pw-room">#{room}</span>}
       </div>
       <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
         <XIcon size={18} />
@@ -73,14 +73,18 @@ export function ConfirmDialog({ title, action, pending, onCancel, onConfirm, chi
       initialFocusRef={cancelRef}
       onClose={busy ? undefined : onCancel}
     >
-      <h2 ref={headingRef} tabIndex={-1}>{title}</h2>
+      <div className="pw-confirm-title">
+        <AlertIcon size={21} />
+        <h2 ref={headingRef} tabIndex={-1}>{title}</h2>
+      </div>
       <p id={descriptionId}>{children}</p>
       {error && <div className="alert" role="alert">{error}</div>}
-      <div className="pw-confirm-actions">
+      <div className="pw-confirm-actions" aria-busy={busy}>
         <button type="button" className="btn" ref={cancelRef} onClick={onCancel} disabled={busy}>
           Cancel
         </button>
         <button type="button" className="btn pw-destructive" onClick={confirm} disabled={busy}>
+          {busy && <span className="spinner" aria-hidden="true" />}
           {busy ? pending : action}
         </button>
       </div>
